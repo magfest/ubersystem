@@ -1,11 +1,14 @@
-import six
 import logging
-from dateutil import parser as dateparser
+import six
 
-from markupsafe import escape, Markup
-from wtforms.widgets import NumberInput, html_params, CheckboxInput, TextInput, Select, HiddenInput
+from collections.abc import Iterator
+from dateutil import parser as dateparser
+from markupsafe import Markup, escape
+from wtforms.fields import Field
+from wtforms.widgets import CheckboxInput, HiddenInput, Select, TextInput, html_params
 from uber.config import c
 from uber.custom_tags import linebreaksbr
+from uber.jinja import JinjaEnv
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +37,39 @@ class MultiCheckbox():
         return Markup(''.join(html))
 
 
-class IntSelect():
+class MultiCheckboxWithTooltip:
+    """
+    Variant of MultiCheckbox that adds a tooltip, such as for volunteer
+    department descriptions.
+    """
+    @staticmethod
+    def __get_checkbox_args(
+        field: Field,
+        kwargs: dict[str, str]
+    ) -> Iterator[html_params]:
+        field_id = kwargs.pop('id', field.id)
+        for value, (label, desc), checked, _ in field.iter_choices():
+            choice_id = f'{field_id}-{value}'
+            options = dict(kwargs, name=field.name, value=value, id=choice_id)
+            if 'readonly' in options:
+                options['disabled'] = True
+            if checked:
+                options['checked'] = 'checked'
+            yield choice_id, html_params(**options), label, desc
+
+    def __call__(
+        self, field: Field, choices: tuple[int, str] | None = None,
+        **kwargs: str
+    ) -> Markup:
+        choices = choices or field.choices
+        field.choices = choices
+        kwargs.setdefault('type', 'checkbox')
+        return Markup(JinjaEnv.env().get_template(
+            'forms/widgets/multi_checkbox_with_tooltip.html'
+        ).render(choices=self.__get_checkbox_args(field, kwargs)))
+
+
+class IntSelect:
     """
     Renders an Integer or Decimal field as a select dropdown, e.g., the "badges" dropdown for groups.
     The list of choices can be provided on init or during render and should be a list of (value, label) tuples.

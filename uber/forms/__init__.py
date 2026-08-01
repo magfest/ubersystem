@@ -1,23 +1,25 @@
+import cherrypy
 import inspect
 import json
+import logging
 import re
 import six
-import cherrypy
-import logging
+import wtforms.widgets.core as wtforms_widgets
 
 from collections import defaultdict, OrderedDict, namedtuple
-from wtforms import (Form, Field, StringField, SelectField, SelectMultipleField, IntegerField,
-                     BooleanField, DateField, validators, Label)
-import wtforms.widgets.core as wtforms_widgets
-from wtforms.validators import ValidationError, StopValidation
+from wtforms import (BooleanField, DateField, Field, Form, IntegerField, Label,
+                     SelectField, SelectMultipleField, StringField,
+                     validators)
 from wtforms.utils import unset_value
-from functools import wraps
+from wtforms.validators import ValidationError, StopValidation
 
 from uber.config import c
 from uber.files import FileService
-from uber.forms.widgets import DateMaskInput, IntSelect, MultiCheckbox, SwitchInput, Ranking, UniqueList, SelectButtonGroup
-from uber.models import File
+from uber.forms.widgets import (DateMaskInput, IntSelect, MultiCheckbox,
+                                MultiCheckboxWithTooltip, Ranking,
+                                SelectButtonGroup, SwitchInput, UniqueList)
 from uber.model_checks import invalid_phone_number
+from uber.models import File
 
 log = logging.getLogger(__name__)
 
@@ -348,7 +350,7 @@ class MagForm(Form):
             bootstrap_class = 'form-check-input'
         elif isinstance(widget, wtforms_widgets.Select):
             bootstrap_class = 'form-select'
-        elif not isinstance(widget, (MultiCheckbox, IntSelect, Ranking, wtforms_widgets.FileInput,
+        elif not isinstance(widget, (MultiCheckbox, MultiCheckboxWithTooltip, IntSelect, Ranking, wtforms_widgets.FileInput,
                                      wtforms_widgets.HiddenInput)):
             bootstrap_class = 'form-control'
 

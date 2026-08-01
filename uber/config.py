@@ -1296,8 +1296,11 @@ class Config(_Overridable):
 
     @request_cached_property
     @dynamic
-    def PUBLIC_DEPARTMENT_OPTS_WITH_DESC(self):
-        return [('', 'Anywhere', '')] + self.get_dept_opts(public=True, include_desc=True)
+    def PUBLIC_DEPARTMENT_OPTS_WITH_DESC(self) -> list[tuple[str, str, str]]:
+        return [(
+            '', 'Anywhere',
+            "This means you're willing to be assigned to any department."
+        )] + self.get_dept_opts(public=True, include_desc=True)
 
     @request_cached_property
     @dynamic
