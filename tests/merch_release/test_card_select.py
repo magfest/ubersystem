@@ -1,0 +1,41 @@
+from types import SimpleNamespace
+
+from uber.config import c
+from uber.jinja import JinjaEnv
+
+TEMPLATE = ("{% import 'forms/macros.html' as fm with context %}"
+            "{{ fm.card_select(field, opts, disabled_opts=disabled, pending_opts=pending) }}")
+
+
+def _render(pending, disabled=()):
+    field = SimpleNamespace(id='amount_extra', name='amount_extra', label=SimpleNamespace(text='Merch'),
+                            flags=SimpleNamespace(required=False), description='')
+    opts = [{'name': 'T-Shirt', 'desc': 'A shirt', 'value': 35, 'price': 35},
+            {'name': 'Bonus Pack', 'desc': 'Bonus items', 'value': 120, 'price': 120}]
+    return JinjaEnv.env().from_string(TEMPLATE).render(c=c, field=field, opts=opts,
+                                                       disabled=list(disabled), pending=pending)
+
+
+PENDING = {120: {'seconds': 3600, 'label': 'Opens Oct 20, 12:00 PM EDT'}}
+
+
+def test_pending_card_renders_selectable_markup_under_overlay():
+    html = _render(PENDING)
+    assert 'id="amount_extra-120"' in html
+    assert 'Date.now() + 3600 * 1000' in html
+    assert 'Opens Oct 20, 12:00 PM EDT' in html
+    assert 'pe-none' in html
+
+
+def test_open_cards_have_no_countdown():
+    html = _render({})
+    assert 'Date.now() +' not in html
+    assert 'pe-none' not in html
+    assert 'id="amount_extra-120"' in html
+
+
+def test_sold_out_wins_over_pending():
+    html = _render(PENDING, disabled=[120])
+    assert 'id="amount_extra-120"' not in html
+    assert 'Opens Oct 20' not in html
+    assert 'Sold Out' in html

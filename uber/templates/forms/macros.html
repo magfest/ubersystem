@@ -151,7 +151,7 @@
 {% endif %}
 {% endmacro %}
 
-{% macro card_select(target_field, opts, text_class="text-center", help_text="", disabled_opts=[], target_field_id="", disabled_card_text="Sold Out") %}
+{% macro card_select(target_field, opts, text_class="text-center", help_text="", disabled_opts=[], target_field_id="", disabled_card_text="Sold Out", pending_opts={}) %}
 {# 
     A set of card elements generated from opts. Each item in opts should include the following fields:
         name (str): The title displayed at the top of the card.
@@ -160,6 +160,9 @@
         price (optional str): A price to display below the title.
         icon (optional str): The path for an icon for the card, e.g., ../static/icons/sponsor.png
         link (optional str): The path for a template. If present, a "Read more" link is added to the card that opens that template in a pop-up.
+
+    pending_opts (optional dict): Maps an opt value to {seconds, label} for a card that opens later. The card renders
+        selectable markup under an overlay and unlocks in the browser after `seconds`. The server still rejects it until then.
 
     Note that transform: rotate(0) is used to contain our stretched links to the desired element.
     Don't change it or the "Read More" links won't work.
@@ -181,7 +184,19 @@
 <div class="card-group mt-0">
 {% for opt in opts %}
 {% set disabled_card = opt.value in disabled_opts %}
-  <div class="card {{ target_field.name }}_card {{ text_class }}{% if disabled_card %} disabled-card bg-secondary text-white{% endif %}" style="max-width: {% if opt.price != 0 %}1{% endif %}8rem;">
+{% set pending = pending_opts.get(opt.value) if not (disabled_card or is_preview or read_only) else None %}
+  <div class="card {{ target_field.name }}_card {{ text_class }}{% if disabled_card %} disabled-card bg-secondary text-white{% endif %}{% if pending %} pe-none{% endif %}" style="max-width: {% if opt.price != 0 %}1{% endif %}8rem;"
+    {%- if pending %}
+    x-data="{ deadline: Date.now() + {{ pending.seconds|int }} * 1000, now: Date.now(),
+              get open() { return this.now >= this.deadline },
+              get countdown() {
+                  let s = Math.max(0, Math.ceil((this.deadline - this.now) / 1000));
+                  let h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = String(s % 60).padStart(2, '0');
+                  return 'Opens in ' + (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + sec;
+              } }"
+    x-init="let timer = setInterval(() => { now = Date.now(); if (open) clearInterval(timer); }, 1000)"
+    x-bind:class="{ 'pe-none': !open }"
+    {%- endif %}>
       <div class="card-header" style="transform: rotate(0);">
           <label for="{{ field_id }}-{{ opt.value }}" class="h5 card-title mb-0 text-nowrap">
             {% if disabled_card or is_preview or read_only %}
@@ -210,6 +225,14 @@
           <a href="#" class="card-link stretched-link text-reset text-decoration-none {{ target_field.name }}_card_link"
               data-value="{{ opt.value }}">{{ opt.desc|safe }}</a>
               <input type="radio" id="{{ field_id }}-{{ opt.value }}" name="card-{{ field_id }}" class="visually-hidden" value="{{ opt.value }}" />
+          {% if pending %}
+          <div class="disabled-overlay position-absolute top-0 start-0 h-100 w-100" style="background: rgba(0,0,0,0.66)" x-show="!open">
+            <span style="text-shadow: 0px 0px 7px rgba(0, 0, 0, 1);" class="text-center text-white position-absolute w-100 fw-bolder top-50 start-50 translate-middle">
+              {{ pending.label }}<br/><span x-text="countdown"></span>
+            </span>
+          </div>
+          <div class="badge bg-success mt-2" x-show="open" style="display: none;">Available now</div>
+          {% endif %}
         {% endif %}
       </div>
       {% if opt.link %}
