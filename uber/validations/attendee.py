@@ -249,10 +249,19 @@ def upgrade_sold_out(form, field):
     if form.is_admin:
         return
 
-    if field.data and field.data in c.SOLD_OUT_MERCH_TIERS:
+    sold_out = field.data in c.SOLD_OUT_MERCH_TIERS
+    opens = c.MERCH_TIER_OPENS.get(field.data)
+    if opens and not sold_out:
+        raise ValidationError(f"The {c.DONATION_TIERS[field.data]} opens at {c.merch_opens_phrase(opens)}.")
+    if field.data and sold_out:
         raise ValidationError("The upgrade you have selected is sold out.")
-    elif field.data and getattr(c.kickin_availability_matrix, str(field.data), True) is False:
-        raise ValidationError("The upgrade you have selected is no longer available.")
+
+    # validate_model copies the submitted value onto the model before validators run; compare the stored value.
+    attendee = form.model
+    current = attendee.orig_value_of('amount_extra')
+    if not attendee.is_new and not attendee.is_unpaid and (field.data or 0) < (current or 0):
+        # Attendee.available_amount_extra_opts hides lower tiers from paid attendees; this rejects a crafted submit.
+        raise ValidationError("Merch upgrades are final; downgrades are not available.")
 
 
 @BadgeExtras.field_validation('badge_type_single')
