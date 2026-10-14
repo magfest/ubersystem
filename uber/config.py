@@ -7,6 +7,7 @@ import math
 import os
 import pycountry
 import pytz
+import random
 import re
 import redis
 import six
@@ -1027,7 +1028,69 @@ class Config(_Overridable):
 
     @property
     def AVAILABLE_MERCH_TIERS(self):
-        return sorted([price for price, name in self.DONATION_TIERS.items() if price not in self.SOLD_OUT_MERCH_TIERS])
+        return sorted([price for price, name in self.DONATION_TIERS.items()
+                       if price not in self.SOLD_OUT_MERCH_TIERS and price not in self.NOT_YET_OPEN_MERCH_TIERS])
+
+    @property
+    def MERCH_TIER_OPENS(self):
+        # Evaluated per request, not at import, so a level opens at its <level>_start without a restart.
+        now = uber.utils.localized_now()
+        opens = {}
+        for level in self.KICKIN_LEVELS:
+            start = getattr(self, level + '_START', None)
+            if start and now < start:
+                opens[getattr(self, level + '_LEVEL')] = start
+        return opens
+
+    @property
+    def NOT_YET_OPEN_MERCH_TIERS(self):
+        # Sold out wins. A release postponed with unavailable_items must not tell attendees it "opens at" a time.
+        return [price for price in self.MERCH_TIER_OPENS if price not in self.SOLD_OUT_MERCH_TIERS]
+
+    def merch_opens_phrase(self, opens):
+        """Return an opening datetime as attendee copy, e.g. "12:00 PM EDT on October 20"."""
+        return f"{opens:%I:%M %p %Z}".lstrip('0') + f" on {opens:%B} {opens.day}"
+
+    def merch_pending_opts(self, values=None):
+        """Return card_select pending_opts for every tier not yet open, limited to `values` when given.
+
+        Seconds count from the server's clock at render. The browser adds them to its own clock, so a device
+        clock that is wrong does not shift the unlock.
+        """
+        now = uber.utils.localized_now()
+        # One snapshot: a second read of MERCH_TIER_OPENS can miss a tier that opened in between.
+        opens_by_price = self.MERCH_TIER_OPENS
+        sold_out = self.SOLD_OUT_MERCH_TIERS
+        pending = {}
+        for price, opens in opens_by_price.items():
+            if price in sold_out or (values is not None and price not in values):
+                continue
+            pending[price] = {
+                'seconds': max(0, int((opens - now).total_seconds())),
+                'label': f"Opens {opens:%b} {opens.day}, " + f"{opens:%I:%M %p %Z}".lstrip('0'),
+                'phrase': self.merch_opens_phrase(opens),
+            }
+        return pending
+
+    def merch_keepalive_schedule(self, seconds, rng=random):
+        """Return keepalive ping offsets, in seconds from page render, for a tier opening in `seconds`.
+
+        Regular pings keep the CherryPy session and the Keycloak refresh token alive; jitter keeps open pages
+        out of step. One final ping lands 60 to 240 seconds before opening, so access tokens are fresh at release
+        without every page refreshing against Keycloak in the same second.
+        """
+        interval = self.MERCH_KEEPALIVE_MINUTES * 60
+        final = seconds - rng.uniform(60, 240)
+        pings = []
+        offset = 0
+        while True:
+            offset += interval * rng.uniform(0.8, 1.2)
+            if offset >= final - 60:
+                break
+            pings.append(int(offset))
+        if final > 0:
+            pings.append(int(final))
+        return pings
 
     @property
     def FORMATTED_MERCH_TIERS(self):
