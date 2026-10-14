@@ -1,0 +1,76 @@
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from uber.config import c
+from uber.forms import load_forms
+from uber.jinja import JinjaEnv
+
+from tests.hotel.factories import make_attendee
+
+
+@pytest.fixture
+def bonus_pending(monkeypatch, merch_tiers, frozen_now):
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now + timedelta(hours=1))
+    monkeypatch.setattr(c, 'ADDONS_ENABLED', True)
+    monkeypatch.setattr(type(c), 'ONLINE_PAYMENT_AVAILABLE', property(lambda self: True))
+    # Cards come from FORMATTED_MERCH_TIERS, which is built from the real [donation_tier_descriptions].
+    monkeypatch.setattr(type(c), 'FORMATTED_MERCH_TIERS', property(lambda self: [
+        {'name': name, 'desc': name, 'value': price, 'price': price}
+        for price, name in sorted(self.DONATION_TIERS.items())]))
+    monkeypatch.setattr(c, 'DONATION_TIER_OPTS', sorted(c.DONATION_TIERS.items()))
+
+
+def _render(attendee, upgrade_modal, receipt=True):
+    forms = load_forms({}, attendee, ['BadgeExtras'])
+    template = JinjaEnv.env().get_template('forms/attendee/badge_extras.html')
+    return template.render(c=c, attendee=attendee, forms=forms, upgrade_modal=upgrade_modal,
+                           receipt=SimpleNamespace(id='receipt', current_amount_owed=0) if receipt else None)
+
+
+def test_modal_shows_note_card_and_one_keepalive(session, bonus_pending):
+    html = _render(make_attendee(session, amount_extra=35), upgrade_modal=True)
+    assert f'The Bonus Pack opens at {c.merch_opens_phrase(c.BONUS_START)}.' in html
+    assert 'id="upgrade_amount_extra-120"' in html
+    assert html.count('preregistration/keepalive') == 1
+
+
+def test_summary_has_no_keepalive(session, bonus_pending):
+    html = _render(make_attendee(session, amount_extra=35), upgrade_modal=False)
+    assert 'preregistration/keepalive' not in html
+
+
+def test_upgrade_button_shows_when_only_pending_tier_is_higher(monkeypatch, session, bonus_pending):
+    monkeypatch.setattr(c, 'DONATION_TIERS', {0: 'No thanks', 35: 'T-Shirt', 99: 'Supporter Pack', 120: 'Bonus Pack'})
+    monkeypatch.setattr(c, 'SEASON_LEVEL', 0)
+    # magprime's Swadge add-on block renders a button with the same id; turn it off so only merch can match.
+    monkeypatch.setattr(c, 'SWADGE_ADDON_AVAILABLE', False, raising=False)
+    html = _render(make_attendee(session, amount_extra=99), upgrade_modal=False)
+    assert 'id="upgrade-amount-extra-btn"' in html
+
+
+def test_replacement_and_final_copy_for_paid_attendee(session, bonus_pending):
+    html = _render(make_attendee(session, amount_extra=35), upgrade_modal=True)
+    assert 'x-show="amount_extra == 120">The Bonus Pack replaces your T-Shirt.' in html
+    assert 'Merch upgrades are final. Downgrades are not available.' in html
+
+
+def test_leaving_bonus_warns_about_bonus_items(session, bonus_pending, monkeypatch, frozen_now):
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now - timedelta(seconds=1))
+    html = _render(make_attendee(session, amount_extra=120), upgrade_modal=True)
+    assert 'x-show="amount_extra == 200">This replaces your Bonus Pack. You will no longer receive the Bonus Pack items.' in html
+
+
+def test_unlisted_current_amount_renders(session, bonus_pending):
+    # Saving an unlisted amount fails in the receipt presave hook, so set it in memory; the template only reads it.
+    attendee = make_attendee(session, amount_extra=35)
+    attendee.amount_extra = 50
+    html = _render(attendee, upgrade_modal=True)
+    assert 'Merch upgrades are final.' in html
+
+
+def test_no_release_note_for_attendee_above_pending_tier(session, bonus_pending):
+    html = _render(make_attendee(session, amount_extra=200), upgrade_modal=True)
+    assert 'opens at' not in html
+    assert 'preregistration/keepalive' not in html

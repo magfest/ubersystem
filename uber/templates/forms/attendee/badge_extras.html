@@ -92,13 +92,65 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
 {% if c.ADDONS_ENABLED %}
     {{ badge_extras.amount_extra(id=id_upgrade_prepend ~ "amount_extra", **{'x-model': "amount_extra"}) }}
     {% if not receipt or upgrade_modal %}
+        {% set merch_pending_opts = c.merch_pending_opts(values=attendee.available_amount_extra_opts|map(attribute='value')|list) %}
+        {% block merch_release_note scoped %}
+        {% if merch_pending_opts %}
+        <div class="alert alert-info mb-0">
+            {% for price, pending in merch_pending_opts.items() %}
+            <div>The {{ c.DONATION_TIERS[price] }} opens at {{ pending.phrase }}. Stay logged in and keep this page open; the card unlocks on its own, so you don't need to refresh.</div>
+            {% endfor %}
+            {% set next_price = (merch_pending_opts.items()|sort(attribute='1.seconds')|first)[0] %}
+            <div class="merch-login-expired d-none text-danger fw-bold">Your login has expired. Log in again before {{ merch_pending_opts[next_price].phrase }} to buy the {{ c.DONATION_TIERS[next_price] }}.</div>
+        </div>
+        {% endif %}
+        {% endblock %}
         {{ form_macros.card_select(badge_extras.amount_extra,
             attendee.available_amount_extra_opts, disabled_opts=c.SOLD_OUT_MERCH_TIERS,
+            pending_opts=merch_pending_opts,
             target_field_id=id_upgrade_prepend ~ "amount_extra") }}
+        {% block merch_upgrade_notes scoped %}
+        {% if not attendee.is_new and not attendee.is_unpaid and attendee.amount_extra %}
+        {% set current_name = c.DONATION_TIERS.get(attendee.amount_extra, "current merch") %}
+        <div class="form-text">
+            {% for price, name in c.DONATION_TIERS.items() if price > attendee.amount_extra %}
+            {% if price in c.STANDALONE_DONATION_TIERS %}
+            <div x-show="amount_extra == {{ price }}">The {{ name }} replaces your {{ current_name }}. You'll pay the difference.</div>
+            {% elif attendee.amount_extra in c.STANDALONE_DONATION_TIERS %}
+            <div x-show="amount_extra == {{ price }}">This replaces your {{ current_name }}. You will no longer receive the {{ current_name }} items.</div>
+            {% endif %}
+            {% endfor %}
+            <div>Merch upgrades are final. Downgrades are not available.</div>
+        </div>
+        {% endif %}
+        {% endblock %}
+        {% if merch_pending_opts %}
+        {% set next_seconds = merch_pending_opts.values()|map(attribute='seconds')|min %}
+        <script type="text/javascript">
+            (function() {
+                // Pings keep the session and Keycloak login alive until the card unlocks. The server sets the schedule.
+                var schedule = {{ c.merch_keepalive_schedule(next_seconds)|tojson }};
+                var unlockAt = Date.now() + {{ next_seconds|int }} * 1000;
+                var showExpired = function() {
+                    document.querySelectorAll('.merch-login-expired').forEach(function(el) { el.classList.remove('d-none'); });
+                };
+                schedule.forEach(function(offset) {
+                    setTimeout(function() {
+                        if (Date.now() >= unlockAt) { return; }
+                        // A logged-out ping gets a redirect; "manual" stops the browser from rendering the landing page.
+                        fetch('../preregistration/keepalive', {credentials: 'same-origin', redirect: 'manual'})
+                            .then(function(r) { return r.ok ? r.json() : Promise.reject(r.status); })
+                            .then(function(data) { if (!data.success) { showExpired(); } })
+                            .catch(showExpired);
+                    }, offset * 1000);
+                });
+            })();
+        </script>
+        {% endif %}
     {% else %}
+        {% set merch_upgrade_tiers = c.AVAILABLE_MERCH_TIERS + c.NOT_YET_OPEN_MERCH_TIERS %}
         <div class="col-sm">
             <div class="form-text">{{ badge_extras.amount_extra.label.text }}</div>
-            <div class="form-control-plaintext h5">{{ attendee.amount_extra_label or "None" }}{% if c.AVAILABLE_MERCH_TIERS and attendee.amount_extra < c.AVAILABLE_MERCH_TIERS[-1] and c.ONLINE_PAYMENT_AVAILABLE %}{{ macros.upgrade_button('amount-extra', text="Purchase Merch" if attendee.amount_extra == 0 else "Upgrade") }}{% endif %}</div>
+            <div class="form-control-plaintext h5">{{ attendee.amount_extra_label or "None" }}{% if merch_upgrade_tiers and attendee.amount_extra < merch_upgrade_tiers|max and c.ONLINE_PAYMENT_AVAILABLE %}{{ macros.upgrade_button('amount-extra', text="Purchase Merch" if attendee.amount_extra == 0 else "Upgrade") }}{% endif %}</div>
         </div>
     {% endif %}
 {% endif %}
