@@ -2834,6 +2834,15 @@ class Root:
                     applicable_discount = (discount_desc, discount - curr_discount)
         return {'desc': desc, 'cost': cost, 'discount': applicable_discount}
 
+    @ajax_gettable
+    @requires_account()
+    def keepalive(self):
+        # The badge page calls this while a merch tier counts down. The OIDC tool refreshes Keycloak tokens on the way
+        # in, and reading the session extends its idle timeout. Do not add a `session` argument; thousands of open
+        # pages pinging a handler that holds a DB connection would exhaust the pool.
+        # Keycloak can outlive the CherryPy session; without the page's csrf_token the submit would fail anyway.
+        return {'success': 'csrf_token' in cherrypy.session}
+
     @requires_account(Attendee)
     @ajax
     def purchase_upgrades(self, session, id, **params):
