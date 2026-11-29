@@ -50,7 +50,8 @@ from uber.hotel.imports import (apply_cancellation_rows, apply_confirmation_rows
                                 parse_iso_date, parse_spreadsheet)
 from uber.hotel.service import (RoomAssignmentError, add_room_occupant, apply_room_assignment_edits,
                                 assign_physical_room, cancel_room_occupant_invite,
-                                create_room_assignment, hotel_sourced_changes, remove_room_occupant,
+                                create_room_assignment, hotel_sourced_changes,
+                                queue_confirmation_updated_email, remove_room_occupant,
                                 require_room_badge, validate_physical_room)
 from uber.hotel.solver import (LOTTERY_TYPE_BOTH,
                                        adjust_available_rooms,
@@ -516,26 +517,6 @@ def _notify_partition_owners_of_inventory_change(session, partition, change_desc
             'attendee': recipient, 'partition': partition,
             'change_description': change_description,
         })
-
-
-def _send_confirmation_updated_email(session, assignment):
-    """Notify the attendee that hotel_confirmation_number has changed.
-
-    Direct send rather than AutomatedEmailFixture so it fires exactly once
-    at the change site (the import endpoint or the API). Called after the
-    field is set on `assignment` but before commit.
-    """
-    if not assignment or not assignment.attendee_id:
-        return
-    attendee = session.query(Attendee).get(assignment.attendee_id)
-    if not attendee:
-        return
-    EmailService.queue_email(
-        session, 'hotel_lottery_confirmation_updated', assignment,
-        subject=f"{c.EVENT_NAME_AND_YEAR}: Hotel confirmation number updated",
-        data={
-        'attendee': attendee, 'assignment': assignment,
-    })
 
 
 def _queue_waitlist_fulfilled_email(session, ra):
@@ -1693,10 +1674,8 @@ class Root:
 
         # Confirmation and cancellation numbers go through the shared
         # row-appliers (uber.hotel.imports): every-assignment matching, one
-        # applied count per assignment touched. Email behavior stays here.
-        conf_preview = apply_confirmation_rows(
-            session, rows, apply_changes=True,
-            on_update=lambda ra: _send_confirmation_updated_email(session, ra))
+        # applied count per assignment touched.
+        conf_preview = apply_confirmation_rows(session, rows, apply_changes=True)
         updated = conf_preview['applied']
 
         # Unlike the cancellations import page - where a row's presence
@@ -1968,6 +1947,7 @@ class Root:
 
             column_map, format_map, enum_map, header_map = {}, {}, {}, {}
             for key, value in params.items():
+                value = mapping.single_value(value)
                 if key.startswith('column__') and value:
                     column_map[key[len('column__'):]] = value
                 elif key.startswith('raw__') and value:
@@ -1992,10 +1972,12 @@ class Root:
             raise HTTPRedirect('import_templates?message={}',
                                f'{template.name or "Format"} saved.')
 
+        template.column_map = mapping.clean_column_map(template.column_map)
+
         return {
             'template': template,
             'target_fields': mapping.TARGET_FIELDS,
-            'payment_types': c.HOTEL_PAYMENT_TYPE_OPTS,
+            'enum_choices': mapping.enum_choices(session),
             'message': message,
         }
 
@@ -2054,8 +2036,13 @@ class Root:
             return {'error': error}
 
         counts = mapping.counts_for(rows)
+        # Up to ten of each outcome, so the rare ones are not crowded out.
         sample = []
-        for row in rows[:10]:
+        shown = dict.fromkeys(counts, 0)
+        for row in rows:
+            if shown[row['status']] >= 10:
+                continue
+            shown[row['status']] += 1
             sample.append({
                 'status': row['status'],
                 'mapped': {mapping.TARGETS_BY_KEY[k]['label']: v
@@ -2066,7 +2053,8 @@ class Root:
         return {'ok': True, 'headers': fieldnames,
                 'header_pairs': [{'raw': raw_header, 'key': key}
                                  for raw_header, key in header_pairs],
-                'total': len(rows), 'counts': counts, 'sample': sample}
+                'total': len(rows), 'counts': counts, 'sample': sample,
+                'enum_values': mapping.enum_source_values(rows, draft)}
 
     def delete_import_template(self, session, id='', csrf_token=None):
         from uber.models.hotel import ImportMappingTemplate
@@ -2133,10 +2121,12 @@ class Root:
         for row in rows:
             ids = row.get('assignment_ids', [])
             primary = by_id.get(ids[0]) if len(ids) == 1 else None
-            diff = mapping.diff_row(primary, row.get('mapped', {})) if primary else []
+            via = row.get('via', '')
+            diff = mapping.diff_row(primary, row.get('mapped', {}), via=via) if primary else []
             prepared.append({
                 'index': row.get('index'),
                 'status': row.get('status'),
+                'via': via,
                 'source': row.get('source', {}),
                 'mapped': row.get('mapped', {}),
                 'assignment': primary,
@@ -2197,11 +2187,16 @@ class Root:
         if row is None:
             return {'error': 'That row is no longer in this upload.'}
 
+        if row.get('via') == 'roommate' and field.startswith('attendee.'):
+            return {'error': "This row names a roommate, so it cannot change the room leader's details."}
+
         value = (row.get('mapped') or {}).get(field, '')
+        previous = ra.hotel_confirmation_number or ''
         ok, message = mapping.sync_value(session, ra, field, value)
         if not ok:
             session.rollback()
             return {'error': message}
+        queue_confirmation_updated_email(session, ra, previous)
         session.commit()
         return {'ok': True, 'message': message,
                 'current': mapping._current_value(ra, field)}
@@ -2209,7 +2204,8 @@ class Root:
     @ajax
     def resolve_import_row(self, session, file_id='', row_index='',
                            assignment_id='', csrf_token=None):
-        """Point an ambiguous row at one booking.
+        """Point a row at one booking, whether it was ambiguous, unmatched,
+        or matched to the wrong one.
 
         Stamps the row's acknowledgement number onto the chosen booking, so
         that booking matches outright on every later upload rather than
@@ -2226,40 +2222,28 @@ class Root:
         if not record or not ra:
             return {'error': 'That upload or booking no longer exists.'}
 
-        rows = list(record.parsed_rows or [])
-        row = next((r for r in rows if str(r.get('index')) == str(row_index)), None)
-        stored = row is not None
-        if row is None:
-            # Rows past the storage cap live only in the retained file.
-            row = next((r for r in mapping.full_parsed_rows(session, record)
-                        if str(r.get('index')) == str(row_index)), None)
-        if row is None:
+        if not mapping.assign_row(session, record, row_index, ra):
             return {'error': 'That row is no longer in this upload.'}
-
-        confirmation = (row.get('mapped') or {}).get(
-            'assignment.hotel_confirmation_number', '').strip()
-        if confirmation:
-            with hotel_sourced_changes(session):
-                ra.hotel_confirmation_number = confirmation
-                session.add(ra)
-
-        previous_status = row.get('status')
-        row['assignment_ids'] = [str(ra.id)]
-        row['status'] = 'matched'
-        if stored:
-            record.parsed_rows = rows
-        # Adjusted incrementally rather than recounted, because the stored
-        # rows may be only a slice of the file.
-        if previous_status != 'matched':
-            record.matched_count += 1
-            if previous_status == 'ambiguous':
-                record.ambiguous_count = max(0, record.ambiguous_count - 1)
-            elif previous_status == 'unmatched':
-                record.unmatched_count = max(0, record.unmatched_count - 1)
-        session.add(record)
         session.commit()
 
         return {'ok': True, 'message': f'Row matched to {ra.room_summary}.'}
+
+    @ajax_gettable
+    def search_import_bookings(self, session, file_id='', q=''):
+        """Bookings an import row could be pointed at by hand."""
+        from uber.hotel import mapping
+
+        record = session.query(HotelImportFile).get(file_id)
+        if not record:
+            return {'error': 'That upload no longer exists.'}
+        found = mapping.search_bookings(session, q, hotel_id=record.hotel_id or None)
+        return {'results': [{
+            'id': str(ra.id),
+            'name': ra.attendee.full_name if ra.attendee else 'Unknown',
+            'email': ra.attendee.email if ra.attendee else '',
+            'room': ra.room_summary,
+            'confirmation': ra.hotel_confirmation_number or '',
+        } for ra in found]}
 
     def mark_import_processed(self, session, id='', status='processed',
                               csrf_token=None):
@@ -3274,11 +3258,7 @@ class Root:
             if kind == 'cancellation':
                 preview = apply_cancellation_rows(session, rows, apply_changes)
             else:
-                # Email behavior stays with this controller: the admin
-                # confirmation import notifies the attendee per change.
-                preview = apply_confirmation_rows(
-                    session, rows, apply_changes,
-                    on_update=lambda ra: _send_confirmation_updated_email(session, ra))
+                preview = apply_confirmation_rows(session, rows, apply_changes)
 
             if apply_changes and preview['applied']:
                 session.commit()

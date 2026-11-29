@@ -9,6 +9,7 @@ import pytest
 from uber.config import c
 from uber.hotel import mapping
 from uber.hotel.imports import parse_spreadsheet
+from uber.models.hotel import RoomAssignment
 
 from tests.hotel.factories import (make_application, make_assignment, make_attendee, make_hotel,
                                    make_inventory, make_room_type)
@@ -463,3 +464,325 @@ def test_our_room_number_edits_flag_the_room_but_the_hotels_do_not(session, no_c
     ra.physical_room_id = room.id
     session.flush()
     assert ra.room_number == '410' and ra.last_modified_at is not None
+
+
+# ---------------------------------------------------------------------------
+# confirmation number emails
+# ---------------------------------------------------------------------------
+
+def _confirmation_emails(session, ra):
+    """What `ra` has been sent once the email sweep has run."""
+    from uber.email import EmailService
+    from uber.models import AutomatedEmail, Email
+
+    session.flush()
+    EmailService.check_emails_for_fixture(session, session.query(AutomatedEmail).filter_by(
+        ident='hotel_lottery_confirmation_uploaded').one())
+    return [e for e in session.query(Email).filter_by(fk_id=ra.id)
+            if e.ident.startswith('hotel_lottery_confirmation_')]
+
+
+@pytest.fixture
+def email_fixtures(session, monkeypatch):
+    """Both confirmation emails approved, as an admin would have them."""
+    from uber.models import AutomatedEmail
+
+    if not AutomatedEmail.initialized:
+        AutomatedEmail.reconcile_fixtures()
+        AutomatedEmail.initialized = True
+    for row in session.query(AutomatedEmail).filter(
+            AutomatedEmail.ident.startswith('hotel_lottery_confirmation_')):
+        row.policy = c.AUTOSEND
+    session.flush()
+    # The sweep commits; keep it inside the per-test rollback.
+    monkeypatch.setattr(session, 'commit', session.flush)
+
+
+def test_hotel_upload_emails_the_confirmation_number(session, no_cherrypy_session, email_fixtures):
+    from uber.hotel.imports import apply_confirmation_rows, import_confirmation_file
+
+    hotel = make_hotel(session, name='Harbor Hotel')
+    ra = _booking(session, email='auto@example.com', hotel=hotel)
+    raw = _room_list_csv([{'email': 'auto@example.com', 'acknowledgement_number': 'ACK1'}])
+
+    import_confirmation_file(session, raw, 'list.csv', template=mapping.builtin_template())
+    [email] = _confirmation_emails(session, ra)
+    assert email.ident == 'hotel_lottery_confirmation_uploaded'
+    assert email.to == 'auto@example.com'
+    for expected in (f'Hello {ra.attendee.first_name}:', 'Harbor Hotel has uploaded',
+                     '<strong>ACK1</strong>', 'Thursday, January 7', 'Sunday, January 10',
+                     f'/hotel_lottery/room?id={ra.id}'):
+        assert expected in email.body
+
+    # The same file again changes nothing, so nobody is emailed twice.
+    import_confirmation_file(session, raw, 'list.csv', template=mapping.builtin_template())
+    assert len(_confirmation_emails(session, ra)) == 1
+
+    # A replacement number is an update, not a first upload.
+    app = make_application(session, ra.attendee, confirmation_num='LOTTERY9')
+    ra.lottery_application_id = app.id
+    session.flush()
+    apply_confirmation_rows(session, [{'confirmation_num': 'LOTTERY9', 'new_confirmation_num': 'ACK2'}])
+    assert sorted(e.ident for e in _confirmation_emails(session, ra)) == [
+        'hotel_lottery_confirmation_updated', 'hotel_lottery_confirmation_uploaded']
+
+
+def test_plain_confirmation_file_emails_once_per_room(session, no_cherrypy_session, email_fixtures):
+    from uber.hotel.imports import import_confirmation_file
+
+    kept = _booking(session, email='kept@example.com')
+    gone = _booking(session, email='gone@example.com')
+    kept.lottery_application_id = make_application(
+        session, kept.attendee, confirmation_num='KEPT1').id
+    gone.lottery_application_id = make_application(
+        session, gone.attendee, confirmation_num='GONE1').id
+    session.flush()
+
+    raw = (b'confirmation_num,hotel_confirmation_number,hotel_cancellation_number\n'
+           b'KEPT1,ACK1,\n'
+           b'GONE1,ACK2,X2\n')
+    import_confirmation_file(session, raw, 'numbers.csv')
+
+    [email] = _confirmation_emails(session, kept)
+    assert email.ident == 'hotel_lottery_confirmation_uploaded'
+    # Confirmed and cancelled in the same row: no "you're confirmed" email.
+    assert gone.status == c.CANCELLED
+    assert _confirmation_emails(session, gone) == []
+
+
+def test_rooms_confirmed_before_the_email_existed_get_it_once(session, no_cherrypy_session, email_fixtures):
+    from uber.hotel.imports import apply_cancellation_rows
+
+    confirmed, unconfirmed, cancelled = [
+        _booking(session, email=f'{name}@example.com') for name in ('confirmed', 'unconfirmed', 'cancelled')]
+    cancelled.lottery_application_id = make_application(
+        session, cancelled.attendee, confirmation_num='GONE2').id
+    session.flush()
+    session.execute(RoomAssignment.__table__.update().where(
+        RoomAssignment.id.in_([confirmed.id, cancelled.id])).values(hotel_confirmation_number='OLDACK'))
+    session.expire_all()
+    apply_cancellation_rows(session, [{'confirmation_num': 'GONE2', 'cancellation_confirmation_number': 'X9'}])
+    assert cancelled.status == c.CANCELLED
+
+    _confirmation_emails(session, confirmed)  # a second sweep adds nothing
+    assert [e.ident for e in _confirmation_emails(session, confirmed)] == ['hotel_lottery_confirmation_uploaded']
+    assert _confirmation_emails(session, unconfirmed) == []
+    assert _confirmation_emails(session, cancelled) == []
+
+
+def test_a_second_replacement_before_sending_leaves_one_updated_email(session, no_cherrypy_session, email_fixtures):
+    from uber.hotel.imports import apply_confirmation_rows
+    from uber.models import Email
+
+    ra = _booking(session, email='twice@example.com')
+    ra.lottery_application_id = make_application(session, ra.attendee, confirmation_num='TWICE1').id
+    ra.hotel_confirmation_number = 'ACK1'
+    session.flush()
+
+    for number in ('ACK2', 'ACK3'):
+        apply_confirmation_rows(session, [{'confirmation_num': 'TWICE1', 'new_confirmation_num': number}])
+    session.flush()
+
+    [email] = session.query(Email).filter_by(fk_id=ra.id, ident='hotel_lottery_confirmation_updated').all()
+    assert email.status != c.SENT
+
+
+def test_a_booking_with_two_rooms_gets_one_email_of_each_kind(session, no_cherrypy_session, email_fixtures):
+    from uber.hotel.imports import apply_confirmation_rows
+    from uber.models import Email
+
+    first = _booking(session, email='suite@example.com')
+    second = make_assignment(session, attendee=first.attendee, inventory=first.inventory,
+                             check_in=date(2027, 1, 7), check_out=date(2027, 1, 10))
+    app = make_application(session, first.attendee, confirmation_num='SUITE1')
+    first.lottery_application_id = second.lottery_application_id = app.id
+    session.flush()
+
+    apply_confirmation_rows(session, [{'confirmation_num': 'SUITE1', 'hotel_confirmation_number': 'ACK1'}])
+    assert first.hotel_confirmation_number == second.hotel_confirmation_number == 'ACK1'
+    _confirmation_emails(session, first)
+    apply_confirmation_rows(session, [{'confirmation_num': 'SUITE1', 'new_confirmation_num': 'ACK2'}])
+    _confirmation_emails(session, first)  # a second sweep adds nothing
+
+    emails = session.query(Email).filter(Email.fk_id.in_([first.id, second.id]),
+                                         Email.ident.startswith('hotel_lottery_confirmation_'))
+    assert sorted(e.ident for e in emails) == [
+        'hotel_lottery_confirmation_updated', 'hotel_lottery_confirmation_uploaded']
+    assert next(e for e in emails if e.ident.endswith('uploaded')).fk_id == first.id
+
+
+def test_staff_crash_space_is_not_told_to_change_its_own_dates(session, no_cherrypy_session, email_fixtures):
+    lottery = _booking(session, email='lottery@example.com')
+    crash = _booking(session, email='crash@example.com')
+    lottery.hotel_confirmation_number = 'ACK1'
+    crash.hotel_confirmation_number = 'ACK2'
+    crash.assignment_reason = c.STAFF_CRASH_SPACE
+
+    [lottery_email] = _confirmation_emails(session, lottery)
+    [crash_email] = _confirmation_emails(session, crash)
+    assert 'change your dates of stay' in lottery_email.body
+    assert 'change your dates of stay' not in crash_email.body
+    assert '<strong>ACK2</strong>' in crash_email.body
+
+
+def test_list_targets_from_repeated_headings_are_collapsed():
+    template = mapping.draft_template({
+        'column_map': {'email': ['match.ignore', 'attendee.email'],
+                       'check-in': ['assignment.assigned_check_in_date'] * 2},
+        'format_map': {'assignment.assigned_check_in_date': ['', '%m/%d/%Y']},
+    })
+    assert mapping.apply_maps({'email': 'a@b.c', 'check-in': '01/02/2027'}, template) == {
+        'attendee.email': 'a@b.c',
+        'assignment.assigned_check_in_date': '2027-01-02',
+    }
+
+
+# ---------------------------------------------------------------------------
+# combined-name patterns and matching by hand
+# ---------------------------------------------------------------------------
+
+ROOMING_LIST = (
+    b'Room,Name,Conf. No.,Arr.,Dep.,Room,Res.,Adl.,Chl.,Nts.,Rms.\n'
+    b',"Allen,Kaiden",34779122,1/6/2027,1/11/2027,KING,CO-G,1,0,5,1\n'
+    b',"Noel,Nathaniel W",34779440,1/6/2027,1/11/2027,KING,CO-G,1,0,5,1\n'
+    b',"Nobody,Atall",34779999,1/6/2027,1/11/2027,KING,CO-G,1,0,5,1\n'
+    b',tal Block Code MAG1 MAGfest 2026  352715,,Reservations,59,,,59,0,213,59\n'
+)
+
+ROOMING_LIST_SPEC = {
+    'column_map': {
+        'name': 'match.pattern',
+        'conf._no.': 'assignment.hotel_confirmation_number',
+        'arr.': 'assignment.assigned_check_in_date',
+        'dep.': 'assignment.assigned_check_out_date',
+        'room': 'match.room_type',
+    },
+    'format_map': {
+        'match.pattern': '%last_name, %first_name',
+        'assignment.assigned_check_in_date': '%m/%d/%Y',
+        'assignment.assigned_check_out_date': '%m/%d/%Y',
+    },
+}
+
+
+def _named_booking(session, first, last, hotel=None):
+    ra = _booking(session, email=f'{first}.{last}@example.com'.lower(), hotel=hotel)
+    ra.attendee.first_name, ra.attendee.last_name = first, last
+    session.flush()
+    return ra
+
+
+def test_a_pattern_splits_a_combined_name():
+    split = mapping.split_pattern
+    assert split('Allen,Kaiden', '%last_name, %first_name') == {
+        'match.last_name': 'Allen', 'match.first_name': 'Kaiden'}
+    assert split('Kaiden  Allen', '%first_name %last_name') == {
+        'match.first_name': 'Kaiden', 'match.last_name': 'Allen'}
+    assert split('Allen, Kaiden (VIP)', '%last_name,%first_name (%ignore)') == {
+        'match.last_name': 'Allen', 'match.first_name': 'Kaiden'}
+    assert split('no separator here', '%last_name, %first_name') == {}
+    assert split('Allen,Kaiden', '') == {}
+
+
+def test_a_rooming_list_matches_on_reformatted_names(session, no_cherrypy_session):
+    hotel = make_hotel(session)
+    allen = _named_booking(session, 'Kaiden', 'Allen', hotel=hotel)
+    noel = _named_booking(session, 'Nathaniel', 'Noel', hotel=hotel)
+
+    rows, error = mapping.build_rows(
+        session, ROOMING_LIST, 'list.csv', mapping.draft_template(ROOMING_LIST_SPEC),
+        hotel_id=str(hotel.id))
+    assert error is None
+    assert [r['status'] for r in rows] == ['matched', 'matched', 'unmatched', 'unmatched']
+    assert rows[0]['assignment_ids'] == [str(allen.id)]
+    assert rows[1]['assignment_ids'] == [str(noel.id)]
+    assert rows[0]['mapped']['assignment.assigned_check_in_date'] == '2027-01-06'
+
+
+def test_an_unmatched_row_can_be_matched_and_rematched_by_hand(session, no_cherrypy_session):
+    from uber.models.hotel import HotelImportFile
+
+    hotel = make_hotel(session)
+    wrong = _named_booking(session, 'Adam', 'Tall', hotel=hotel)
+    right = _named_booking(session, 'Atall', 'Nobodie', hotel=hotel)
+    session.flush()
+
+    rows, _error = mapping.build_rows(
+        session, ROOMING_LIST, 'list.csv', mapping.draft_template(ROOMING_LIST_SPEC),
+        hotel_id=str(hotel.id))
+    record = HotelImportFile(hotel_id=hotel.id, filename='list.csv', parsed_rows=rows,
+                             unmatched_count=4)
+    session.add(record)
+    session.flush()
+
+    assert [ra.id for ra in mapping.search_bookings(
+        session, 'atall nobod', hotel_id=str(hotel.id))] == [right.id]
+
+    assert mapping.assign_row(session, record, 2, wrong)
+    session.flush()
+    assert wrong.hotel_confirmation_number == '34779999'
+    assert (record.matched_count, record.unmatched_count) == (1, 3)
+
+    assert mapping.assign_row(session, record, 2, right)
+    session.flush()
+    assert wrong.hotel_confirmation_number == ''
+    assert right.hotel_confirmation_number == '34779999'
+    assert record.parsed_rows[2]['assignment_ids'] == [str(right.id)]
+    assert (record.matched_count, record.unmatched_count) == (1, 3)
+
+    assert not mapping.assign_row(session, record, 99, right)
+
+
+def test_the_editor_is_told_which_list_values_a_file_uses(session, no_cherrypy_session):
+    template = mapping.draft_template(ROOMING_LIST_SPEC)
+    rows, _error = mapping.build_rows(session, ROOMING_LIST, 'list.csv', template)
+    assert mapping.enum_source_values(rows, template) == {'match.room_type': ['KING']}
+
+
+def test_list_backed_fields_offer_their_available_values(session, no_cherrypy_session):
+    _booking(session, type_name='Deluxe King')
+    choices = mapping.enum_choices(session)
+    assert {'value': 'Deluxe King', 'label': 'Deluxe King'} in choices['match.room_type']
+    assert {c['value'] for c in choices['assignment.payment_type']} == set(c.HOTEL_PAYMENT_TYPES)
+
+
+def test_a_row_naming_a_roommate_matches_without_touching_the_leader(session, no_cherrypy_session):
+    hotel = make_hotel(session)
+    ra = _named_booking(session, 'Lee', 'Leader', hotel=hotel)
+    roommate = make_attendee(session)
+    roommate.first_name, roommate.last_name = 'Robin', 'Roomie'
+    session.refresh(ra)
+    ra.occupants.append(roommate)
+    session.flush()
+
+    mapped = {'attendee.hotel_first_name': 'Robin', 'attendee.hotel_last_name': 'Roomie',
+              'assignment.hotel_confirmation_number': 'RM1'}
+    found, status, via = mapping.match_row_detail(session, mapped, hotel_id=str(hotel.id))
+    assert (status, via, found[0].id) == ('matched', 'roommate', ra.id)
+    assert [d['key'] for d in mapping.diff_row(ra, mapped, via=via)] == [
+        'assignment.hotel_confirmation_number']
+
+    # The leader's own name still matches as the leader.
+    leader = {'match.first_name': 'Lee', 'match.last_name': 'Leader'}
+    assert mapping.match_row_detail(session, leader, hotel_id=str(hotel.id))[2] == ''
+
+
+def test_matching_a_roommate_row_by_hand_also_protects_the_leader(session, no_cherrypy_session):
+    from uber.models.hotel import HotelImportFile
+
+    hotel = make_hotel(session)
+    ra = _named_booking(session, 'Lee', 'Leader', hotel=hotel)
+    roommate = make_attendee(session)
+    roommate.hotel_first_name, roommate.hotel_last_name = 'Atall', 'Nobody'
+    session.refresh(ra)
+    ra.occupants.append(roommate)
+    session.flush()
+
+    rows = [{'index': 0, 'source': {}, 'status': 'unmatched', 'assignment_ids': [],
+             'mapped': {'match.first_name': 'Atall', 'match.last_name': 'Nobody'}}]
+    record = HotelImportFile(hotel_id=hotel.id, filename='x.csv', parsed_rows=rows,
+                             unmatched_count=1)
+    session.add(record)
+    session.flush()
+    assert mapping.assign_row(session, record, 0, ra)
+    assert record.parsed_rows[0]['via'] == 'roommate'
