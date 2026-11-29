@@ -1677,6 +1677,8 @@ class UberSession(sqlalchemy.orm.Session):
                 errors.append("Attendee is missing a date of birth.")
             elif not attendee.age_now_or_at_con:
                 errors.append("Attendee's date of birth is not recognized as a date.")
+            elif not attendee.checked_in and not c.HAS_REG_ADMIN_ACCESS:
+                errors.append("This attendee is not checked in yet.")
 
             attendee_fields = attendee.to_dict(fields)
 

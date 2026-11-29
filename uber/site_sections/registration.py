@@ -870,11 +870,10 @@ class Root:
             if print_id and attendee.age_now_or_at_con < 18 and (not minor_printer_id or printer_id == minor_printer_id):
                 minor_check_badges = True
             elif print_id:
+                attendee.check_in()
                 attendee_names_list.append(attendee.full_name)
                 session.add_to_print_queue(attendee, printer_id,
                                            cherrypy.session.get('reg_station'))
-
-                attendee.check_in()
                 checked_in[attendee.id] = {
                     'badge':      attendee.badge,
                     'paid':       attendee.paid_label,
@@ -931,13 +930,12 @@ class Root:
         checked_in = {}
 
         for attendee in attendees:
-            _, errors = session.add_to_print_queue(attendee, printer_id,
-                                                   cherrypy.session.get('reg_station'))
-            if errors and not pickup_group_id:
-                return {'success': False, 'message': "<br>".join(errors)}
-            elif errors:
+            _, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
+            if message and not pickup_group_id:
+                return {'success': False, 'message': message}
+            elif message:
                 printer_messages.append(f"There was a problem with printing {attendee.full_name}'s "
-                                        f"badge: {' '.join(errors)}")
+                                        f"badge: {message}")
             else:
                 attendee.check_in()
                 checked_in[attendee.id] = {
@@ -946,6 +944,8 @@ class Root:
                     'age_group':  attendee.age_group_conf['desc'],
                     'checked_in': attendee.checked_in and hour_day_format(attendee.checked_in),
                 }
+                session.add_to_print_queue(attendee, printer_id,
+                                           cherrypy.session.get('reg_station'))
                 session.commit()
                 attendee_names_list.append(attendee.full_name)
 
