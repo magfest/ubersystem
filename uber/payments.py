@@ -1005,7 +1005,9 @@ class RefundRequest(TransactionRequest):
         log.debug('REFUND: attempting to refund card transaction with ID {} {} cents',
                   self.charge_id, str(self.amount))
 
-        self.tracker = TxnRequestTracking(workstation_num=cherrypy.session.get('reg_station', '0'), fk_id=model_id,
+        # The refund's intent ID is built from incr_id before the tracker is saved
+        self.tracker = TxnRequestTracking(incr_id=self.session.scalar(TxnRequestTracking.incr_id_seq.next_value()),
+                                          workstation_num=cherrypy.session.get('reg_station', '0'), fk_id=model_id,
                                           terminal_id=terminal_id, who=AdminAccount.admin_name())
 
         self.items_to_add.add(self.tracker)
@@ -1093,7 +1095,7 @@ class RefundRequest(TransactionRequest):
 
             return_response_json = return_response.json()
             self.tracker.response = return_response_json
-            self.tracker.resolved = datetime.now(UTC)
+            self.tracker.resolved = datetime.now(pytz.UTC)
 
             self.spin_request.log_api_response(return_response_json)
 
@@ -1201,7 +1203,7 @@ class SpinTerminalRequest(TransactionRequest):
         except AttributeError:
             response_json = response
         self.tracker.response = response_json
-        self.tracker.resolved = datetime.now(UTC)
+        self.tracker.resolved = datetime.now(pytz.UTC)
 
         receipt_items_to_add = self.get_receipt_items_to_add()
         if receipt_items_to_add:
@@ -1331,7 +1333,8 @@ class SpinTerminalRequest(TransactionRequest):
         if spin_rest_utils.no_retry_error(response_json):
             return
         session.commit()
-        new_tracker = TxnRequestTracking(workstation_num=self.tracker.workstation_num,
+        new_tracker = TxnRequestTracking(incr_id=session.scalar(TxnRequestTracking.incr_id_seq.next_value()),
+                                         workstation_num=self.tracker.workstation_num,
                                          terminal_id=self.tracker.terminal_id,
                                          fk_id=self.tracker.fk_id,
                                          who=self.tracker.who)
