@@ -670,7 +670,7 @@ def process_terminal_sale(workstation_num, terminal_id, model_id=None, pickup_gr
                 session.add_all(receipt_manager.items_to_add)
         elif model_id:
             try:
-                model = session.attendee(model_id)
+                model = session.get(Attendee, model_id)
             except NoResultFound:
                 try:
                     model = session.group(model_id)

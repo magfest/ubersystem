@@ -102,7 +102,7 @@
                 <button class="btn btn-success" type="submit">Paid with Cash</button>
             </form>
             <strong>OR</strong>
-            <button class="btn btn-success" id="start-payment-button" onClick="startTerminalPayment('{{ attendee.id }}')">Prompt Payment at Terminal</button>
+            <button class="btn btn-success" id="start-payment-button" onClick="startTerminalPayment('{{ attendee.id }}', '', refreshPage)">Prompt Payment at Terminal</button>
             <button class="btn btn-primary" onClick="checkTerminalPayment('{{ attendee.id }}', 'attendee')">Check Payment Terminal</button>
             <div class="row justify-content-center"><div id="payment-loading-message" class="alert alert-info text-center mt-3 col-8"></div></div>
             {% include 'registration/spin_terminal_form.html' with context %}
@@ -135,6 +135,9 @@
                         }
                     });
                 });
+                var refreshPage = function(json=null) {
+                    window.location.reload();
+                }
             </script>
         {% else %}
             {{ stripe_form('manual_reg_charge', attendee) }}

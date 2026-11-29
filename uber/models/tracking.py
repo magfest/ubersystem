@@ -378,7 +378,7 @@ class Tracking(MagModel, table=True):
 
 class TxnRequestTracking(MagModel, table=True):
     incr_id_seq: ClassVar = Sequence('txn_request_tracking_incr_id_seq')
-    incr_id: int = Field(sa_column=Column(Integer, incr_id_seq, server_default=incr_id_seq.next_value(), unique=True))
+    incr_id: int = Field(sa_column=Column(Integer, incr_id_seq, unique=True))
     fk_id: str | None = Field(sa_type=Uuid(as_uuid=False), nullable=True)
     workstation_num: int = 0
     terminal_id: str = ''
