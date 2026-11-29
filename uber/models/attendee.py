@@ -2183,10 +2183,12 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
 
     @property
     def signnow_email_invite(self):
+        from uber.custom_tags import email_only
+
         return {
             "to": [
                 {"email": self.email, "printed_name": f"{self.first_name} {self.last_name}",
-                 "role": "Marketplace", "order": 1}
+                 "role": "Gopher", "order": 1}
             ],
             "from": email_only(c.VOLUNTEER_EMAIL),
             "cc": [],
