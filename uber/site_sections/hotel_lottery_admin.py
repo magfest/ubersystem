@@ -43,7 +43,7 @@ from uber.hotel.exports import (booking_columns, booking_export_data,
                                 compute_export_tracking, derive_sync_status,
                                 hotel_activity_timeline, import_changes,
                                 read_stored_file, render_booking_export,
-                                store_export_file, write_hotel_inventory_xlsx,
+                                render_portal_csv, store_export_file, write_hotel_inventory_xlsx,
                                 write_interchange_export)
 from uber.hotel.imports import (apply_cancellation_rows, apply_confirmation_rows,
                                 match_assignments, parse_confirmation_rows,
@@ -1565,6 +1565,19 @@ class Root:
                           name=entry.filename or 'export',
                           content_type=entry.content_type or
                           'application/octet-stream')
+
+    def hotel_export_file_csv(self, session, id):
+        """A retained JSON (API) export as the hotel portal's CSV."""
+        entry = session.query(HotelExportLog).get(id)
+        if not entry:
+            raise cherrypy.HTTPError(404, 'That export file is not retained.')
+        filename, data, error = render_portal_csv(entry)
+        if error:
+            raise cherrypy.HTTPError(404, error)
+        cherrypy.response.headers['Content-Type'] = 'text/csv'
+        cherrypy.response.headers['Content-Disposition'] = \
+            f'attachment; filename="{filename}"'
+        return data
 
     @ajax_gettable
     def hotel_change_details(self, session, hotel_id, start='', end=''):

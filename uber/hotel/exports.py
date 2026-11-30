@@ -791,6 +791,137 @@ def read_stored_file(entry, max_rows=None):
     return columns, (rows[:max_rows] if max_rows else rows), error
 
 
+def is_json_export(entry):
+    return (entry.filename or '').lower().endswith('.json') or 'json' in (entry.content_type or '')
+
+
+def _cell(value):
+    if value is None:
+        return ''
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    return str(value)
+
+
+def _col(header, field):
+    return header, lambda b: _cell(b.get(field))
+
+
+def _yn(header, field):
+    return header, lambda b: 'Y' if b.get(field) else 'N'
+
+
+def _payment_code(b):
+    if b.get('payment_code'):
+        return _cell(b['payment_code'])
+    if b.get('require_cc') is None:
+        return ''
+    return 'IPO' if b['require_cc'] else 'RT'
+
+
+def _masked_card(b):
+    return '****' + _cell(b['cc_last_four']) if b.get('cc_last_four') else ''
+
+
+def _roommate(index, header, field):
+    def cell(b):
+        guests = b.get('guests') or []
+        return _cell(guests[index].get(field)) if index < len(guests) else ''
+    return header, cell
+
+
+def _roommate_columns(bookings):
+    cols = []
+    for i in range(max((len(b.get('guests') or []) for b in bookings), default=0)):
+        cols.append(_roommate(i, f'Roommate {i + 1} Last Name', 'legal_last_name'))
+        cols.append(_roommate(i, f'Roommate {i + 1} First Name', 'legal_first_name'))
+        cols.append(_roommate(i, f'Roommate {i + 1} Email', 'email'))
+        cols.append(_roommate(i, f'Roommate {i + 1} Phone', 'cellphone'))
+    return cols
+
+
+# Mirrors the Ubersystem template in uber-vault's hotel_portal/templates/export_templates.js.
+PORTAL_CSV_COLUMNS = [
+    _col('Uber Room ID', 'assignment_id'),
+    _col('Confirmation #', 'confirmation_num'),
+    _col('Response ID', 'response_id'),
+    _col('Parent Room ID', 'parent_assignment_id'),
+    _col('Lottery Application ID', 'lottery_application_id'),
+    _col('Status', 'status'),
+    _yn('Cancelled', 'is_cancelled'),
+    _col('Assignment Reason', 'assignment_reason'),
+    _col('First Name', 'legal_first_name'),
+    _col('Last Name', 'legal_last_name'),
+    _col('Email', 'email'),
+    _col('Phone', 'cellphone'),
+    _col('Occupants', 'num_occupants'),
+    _col('Hotel', 'hotel'),
+    _col('Partition', 'partition_name'),
+    _col('Bill Reference', 'partition_bill_reference'),
+    _col('Room Type', 'room_type'),
+    _col('Suite Type', 'suite_type'),
+    _col('Nights', 'num_nights'),
+    _col('Check-In', 'check_in_date'),
+    _col('Check-Out', 'check_out_date'),
+    _col('Room Number', 'room_number'),
+    _col('Address 1', 'address1'),
+    _col('Address 2', 'address2'),
+    _col('City', 'city'),
+    _col('Region', 'region'),
+    _col('Zip', 'zip_code'),
+    _col('Country', 'country'),
+    _col('Rewards #', 'hotel_rewards_number'),
+    ('Payment Code', _payment_code),
+    _col('Payment Type', 'payment_type'),
+    _col('Hotel Conf #', 'hotel_confirmation_number'),
+    _col('Hotel Cancellation #', 'cancellation_confirmation_number'),
+    _col('Cardholder', 'cc_card_holder'),
+    _col('CC Type', 'cc_card_type'),
+    _col('CC Last 4', 'cc_last_four'),
+    ('CC Number', _masked_card),
+    _col('Exp Date', 'cc_card_expiry'),
+    _col('Card Captured At', 'cc_captured_at'),
+    _yn('Wants ADA', 'wants_ada'),
+    _col('Special Requests', 'special_requests'),
+    _col('ADA Requests', 'ada_requests'),
+    _col('Last Modified', 'last_modified_at'),
+    _col('Hotel ID', 'hotel_id'),
+    _col('Partition ID', 'partition_id'),
+]
+
+
+def render_portal_csv(entry):
+    """A retained JSON export as the CSV the hotel portal builds from it.
+
+    Returns (filename, data, error). Card numbers are masked to the last four.
+    """
+    if not is_json_export(entry):
+        return '', b'', 'Only JSON exports can be converted to CSV.'
+    if not entry.filepath or not os.path.exists(entry.filepath):
+        return '', b'', 'That export file is not retained.'
+    with open(entry.filepath, 'rb') as f:
+        raw = f.read()
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+    except ValueError as e:
+        return '', b'', f'Could not parse file: {e}'
+    bookings = payload.get('bookings', []) if isinstance(payload, dict) else payload
+    if not isinstance(bookings, list):
+        return '', b'', 'That file has no bookings.'
+    bookings = [b for b in bookings if isinstance(b, dict)]
+
+    cols = PORTAL_CSV_COLUMNS + _roommate_columns(bookings)
+
+    buffer = StringIO()
+    writer = csv.writer(buffer, lineterminator='\n')
+    writer.writerow([header for header, _ in cols])
+    for b in bookings:
+        writer.writerow([cell(b) for _, cell in cols])
+
+    base = os.path.splitext(entry.filename or 'export')[0]
+    return f'{base}.csv', buffer.getvalue().encode('utf-8'), None
+
+
 def hotel_activity_timeline(session, hotel_id, limit=100):
     """Everything that touched this hotel, newest first.
 
@@ -814,6 +945,7 @@ def hotel_activity_timeline(session, hotel_id, limit=100):
             'count': log.record_count,
             'file_id': log.id if log.filepath else None,
             'filename': log.filename,
+            'is_json': bool(log.filepath) and is_json_export(log),
             'who': log.exported_by,
             'notes': log.notes,
         })
