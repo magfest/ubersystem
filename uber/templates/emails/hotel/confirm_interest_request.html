@@ -1,12 +1,23 @@
-{{ app.attendee.first_name }},
-
-We're checking in with everyone still in the {{ c.EVENT_NAME_AND_YEAR }} hotel lottery before our next round of awards. If you're still interested in a room, please confirm at the link below.
+<p>{{ app.attendee.first_name }},</p>
 
 <p>
-  <a href="{{ c.URL_BASE }}/hotel_lottery/index?id={{ app.id }}">Confirm or withdraw your entry -></a>
+  We're checking in with everyone still in the {{ c.EVENT_NAME_AND_YEAR }} hotel lottery before our next round
+  of awards. If you would like to keep trying for a room, please confirm using the link below.
 </p>
 
-If we don't hear from you, your entry may be passed over for the next round in favor of attendees who confirmed recently.
+<p>
+  <a href="{{ c.URL_BASE }}/hotel_lottery/index?id={{ app.id }}" target="_blank">Yes, I'm still interested in a room</a>
+</p>
 
-Thanks,<br/>
-{{ c.EVENT_NAME }} Hotel Team
+<p>
+  Your entry is on hold until you confirm, and it will not be included in further lottery rounds while it is.
+  {% if app.valid_group_members %}Your answer also covers everyone in your {{ c.HOTEL_LOTTERY_GROUP_TERM|lower }}.{% endif %}
+  If you no longer need a room, you don't need to do anything.
+</p>
+
+{% block extra_info %}{% endblock %}
+
+<p>
+  Thanks,<br/>
+  {{ c.EVENT_NAME }} Hotel Team
+</p>

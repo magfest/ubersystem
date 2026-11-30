@@ -1643,7 +1643,8 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
                 "assign a new agent" if c.ONE_AGENT_PER_APP else "unassign you as an agent."
             )
         if self.lottery_application and self.lottery_application.status in self.dq_lottery_statuses:
-            if self.lottery_application.status == c.COMPLETE or self.lottery_application.entry_type == c.GROUP_ENTRY:
+            if self.lottery_application.status in [c.COMPLETE, c.NEEDS_CONFIRMATION] \
+                    or self.lottery_application.entry_type == c.GROUP_ENTRY:
                 return "Please withdraw from the hotel lottery first."
             elif self.lottery_application.valid_group_members:
                 return f"Please transfer your hotel lottery {c.HOTEL_LOTTERY_GROUP_TERM.lower()} to another group member, \
@@ -1859,7 +1860,7 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
 
     @property
     def dq_lottery_statuses(self):
-        lottery_statuses = [c.COMPLETE, c.PROCESSED, c.AWARDED, c.SECURED]
+        lottery_statuses = [c.COMPLETE, c.NEEDS_CONFIRMATION, c.PROCESSED, c.AWARDED, c.SECURED]
         if self.lottery_application:
             if self.lottery_application.current_lottery_closed:
                 lottery_statuses = [c.AWARDED, c.SECURED]
@@ -1881,7 +1882,7 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         from uber.custom_tags import email_only
         can_do = []
 
-        if self.lottery_application and self.lottery_application.status == c.COMPLETE:
+        if self.lottery_application and self.lottery_application.status in [c.COMPLETE, c.NEEDS_CONFIRMATION]:
             can_do.append("withdraw your hotel lottery entry")
         if self.room_assignments:
             can_do.append("cancel or leave your hotel room")

@@ -646,6 +646,23 @@ def _apply_index_filters(session, applications, filters):
     return applications
 
 
+def _reconfirm_pool(session, search_text, filters):
+    """Entries a lottery run would consider (see build_eligible_applications),
+    narrowed by the index page's search and advanced filters. Roommates are
+    left out: they follow their leader's answer."""
+    applications = session.query(LotteryApplication)
+    if search_text:
+        results, _message = _search(session, search_text)
+        applications = results if results is not None else applications.filter(sa.false())
+    applications = _apply_index_filters(session, applications, filters)
+    return applications.filter(
+        LotteryApplication.status == c.COMPLETE,
+        LotteryApplication.entry_type != c.GROUP_ENTRY,
+        LotteryApplication.parent_application_id == None,  # noqa: E711
+        LotteryApplication.attendee.has(Attendee.hotel_lottery_eligible == True),  # noqa: E712
+        ~LotteryApplication.holds_pending_award)
+
+
 def _index_stats(session):
     """Headline entry counts for the index page: every application, the
     complete + hotel-eligible pool, and that pool's suite/room splits."""
@@ -749,9 +766,33 @@ class Root:
             'order':          Order(order),
             'search_count':   count,
             'advanced_filters': advanced_filters,
+            'reconfirm_count': _reconfirm_pool(session, search_text, advanced_filters).count(),
             **stats,
             **_picker_context(session),
         }
+
+    def request_reconfirmation(self, session, search_text='', csrf_token=None, **params):
+        """Move every eligible entry in the current index view to
+        NEEDS_CONFIRMATION and email its entrant a link to confirm they still
+        want a room. Confirming (hotel_lottery.confirm_interest) restores COMPLETE."""
+        search_text = search_text.strip()
+        filters = _parse_index_filters(params)
+        if cherrypy.request.method != 'POST':
+            raise HTTPRedirect(redirect_with_params('index', search_text=search_text, **filters))
+        check_csrf(csrf_token)
+
+        now = datetime.now(UTC)
+        applications = _reconfirm_pool(session, search_text, filters).all()
+        for app in applications:
+            app.status = c.NEEDS_CONFIRMATION
+            app.confirmation_requested_at = now
+            session.add(app)
+            EmailService.queue_email(session, 'hotel_lottery_confirm_interest', app)
+        session.commit()
+        count = len(applications)
+        raise HTTPRedirect(redirect_with_params(
+            'index', search_text=search_text, **filters,
+            message=f"{count} entr{'y' if count == 1 else 'ies'} asked to confirm interest."))
 
     def feed(self, session, message='', page='1', who='', what='', action=''):
         feed = session.query(Tracking).filter(Tracking.model == 'LotteryApplication').order_by(Tracking.when.desc())

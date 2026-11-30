@@ -513,7 +513,7 @@ def _join_room_group(session, application, group_id):
     if message:
         return message, got_new_conf_num
     
-    if application.entry_type != c.GROUP_ENTRY and application.status != c.COMPLETE:
+    if application.entry_type != c.GROUP_ENTRY and application.status not in [c.COMPLETE, c.NEEDS_CONFIRMATION]:
         # We can revert to a completed app if the attendee leaves the group,
         # but it's too messy for incomplete apps, so we clear them instead
         defaults = LotteryApplication().to_dict()
@@ -809,6 +809,7 @@ class Root:
 
         Visible from the status page when the admin set
         confirmation_requested_at and the attendee hasn't confirmed since.
+        A NEEDS_CONFIRMATION entry returns to COMPLETE.
         LotteryRun.confirmation_window_start filters which apps are
         eligible for the next run based on this timestamp.
         """
@@ -816,7 +817,9 @@ class Root:
             raise HTTPRedirect('index?id={}', id)
         check_csrf(csrf_token)
         application = session.lottery_application(id)
-        application.last_confirmed_at = datetime.now()
+        if application.status == c.NEEDS_CONFIRMATION:
+            application.status = c.COMPLETE
+        application.last_confirmed_at = datetime.now(UTC)
         session.add(application)
         session.commit()
         raise HTTPRedirect(
@@ -1599,7 +1602,7 @@ class Root:
         application = session.lottery_application(id)
         _require_post_csrf(params, f'index?id={application.id}')
 
-        has_actually_entered = application.status == c.COMPLETE or application.finalized
+        has_actually_entered = application.status in [c.COMPLETE, c.NEEDS_CONFIRMATION] or application.finalized
         was_room_group = application.room_group_name
         old_room_group = application.parent_application
 
@@ -1658,7 +1661,10 @@ class Root:
             if not application.guarantee_policy_accepted:
                 raise HTTPRedirect('guarantee_confirm?id={}', application.id)
             else:
-                if application.status == c.PARTIAL:
+                if application.status == c.NEEDS_CONFIRMATION:
+                    # Resubmitting the entry answers the request.
+                    application.last_confirmed_at = datetime.now(UTC)
+                if application.status in [c.PARTIAL, c.NEEDS_CONFIRMATION]:
                     application.status = c.COMPLETE
                 application.last_submitted = datetime.now()
 
@@ -1721,7 +1727,10 @@ class Root:
             if not application.guarantee_policy_accepted:
                 raise HTTPRedirect('guarantee_confirm?id={}', application.id)
             else:
-                if application.status == c.PARTIAL:
+                if application.status == c.NEEDS_CONFIRMATION:
+                    # Resubmitting the entry answers the request.
+                    application.last_confirmed_at = datetime.now(UTC)
+                if application.status in [c.PARTIAL, c.NEEDS_CONFIRMATION]:
                     application.status = c.COMPLETE
                 application.last_submitted = datetime.now()
 

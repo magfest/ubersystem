@@ -83,7 +83,7 @@
    table and the award-info roster. `{name}` is filled in client-side
    from each row's `member_name` input. #}
 {%- macro transfer_leadership_confirm_attrs(application) -%}
-  {%- set _entered = application.status in [c.COMPLETE, c.PROCESSED, c.AWARDED, c.SECURED] -%}
+  {%- set _entered = application.status in [c.COMPLETE, c.NEEDS_CONFIRMATION, c.PROCESSED, c.AWARDED, c.SECURED] -%}
   {{- confirm_attrs(
         'Transfer Group Leadership?',
         '<p>This will make {name} the new leader for your '
