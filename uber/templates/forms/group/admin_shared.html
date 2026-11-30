@@ -29,7 +29,8 @@ get showNewBadgeFields() { return this.is_new || this.badges > {{ group_or_table
         {% call form_macros.input(group_or_table_info.badges,
                                     choices=int_choices(0, c.MAX_GROUP_SIZE),
                                     admin_text="[" ~ group.badges_purchased ~ " badge" ~ group.badges_purchased|pluralize ~ " purchased]" if not group.is_new else "",
-                                    required=True,
+                                    required=True if c.CURRENT_ADMIN.can_create_badges else False,
+                                    disabled=not c.CURRENT_ADMIN.can_create_badges,
                                     **{'x-model.number': "badges"}) %}
             {{ form_macros.input(group_or_table_info.can_add) }}
         {% endcall %}

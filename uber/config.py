@@ -1224,6 +1224,8 @@ class Config(_Overridable):
                         selectinload(Attendee.assigned_depts)).one()
                 admin_attendee_dict = admin_attendee.to_dict(attrs)
                 admin_attendee_dict['full_registration_admin'] = admin_attendee.admin_account.full_registration_admin
+                admin_attendee_dict['can_create_badges'] = admin_attendee.admin_account.can_create_badges
+                admin_attendee_dict['can_delete_badges'] = admin_attendee.admin_account.can_delete_badges
                 return admin_attendee_dict
         except Exception:
             return {}

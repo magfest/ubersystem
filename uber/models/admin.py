@@ -179,6 +179,10 @@ class AdminAccount(MagModel, table=True):
         return [group for group in self.access_groups if group.is_valid]
 
     @property
+    def unbound_access_groups(self):
+        return [group for group in self.access_groups if group.is_valid and not group.start_time and not group.end_time]
+
+    @property
     def access_groups_labels(self):
         return [d.name for d in self.access_groups]
 
@@ -216,6 +220,19 @@ class AdminAccount(MagModel, table=True):
         return group_types
 
     @property
+    def can_create_badges(self):
+        # Can be overridden via event plugin
+        return True
+
+    @property
+    def can_delete_badges(self):
+        # This is ignored for unassigning group badges as there's no other way to clear group badge info
+        # We probably want to add an alternative in the future that doesn't involve deleting the badge
+        #
+        # Decreasing the number of unassigned badges in a group is not restricted and should probably stay that way
+        return any([group.has_full_access('reg_admin') for group in self.unbound_access_groups])
+
+    @property
     def is_super_admin(self):
         return 'devtools' in self.write_access_set
 
@@ -236,47 +253,47 @@ class AdminAccount(MagModel, table=True):
 
     @property
     def api_read(self):
-        return any([group.has_any_access('api', read_only=True) for group in self.access_groups])
+        return any([group.has_any_access('api', read_only=True) for group in self.valid_access_groups])
 
     @property
     def api_update(self):
-        return any([group.has_access_level('api', AccessGroup.LIMITED) for group in self.access_groups])
+        return any([group.has_access_level('api', AccessGroup.LIMITED) for group in self.valid_access_groups])
 
     @property
     def api_create(self):
-        return any([group.has_access_level('api', AccessGroup.CONTACT) for group in self.access_groups])
+        return any([group.has_access_level('api', AccessGroup.CONTACT) for group in self.valid_access_groups])
 
     @property
     def api_delete(self):
-        return any([group.has_full_access('api') for group in self.access_groups])
+        return any([group.has_full_access('api') for group in self.valid_access_groups])
 
     @property
     def full_dept_admin(self):
-        return any([group.has_full_access('dept_admin') for group in self.access_groups])
+        return any([group.has_full_access('dept_admin') for group in self.valid_access_groups])
 
     @property
     def full_shifts_admin(self):
-        return any([group.has_full_access('shifts_admin') for group in self.access_groups])
+        return any([group.has_full_access('shifts_admin') for group in self.valid_access_groups])
 
     @property
     def full_dept_checklist_admin(self):
-        return any([group.has_full_access('dept_checklist') for group in self.access_groups])
+        return any([group.has_full_access('dept_checklist') for group in self.valid_access_groups])
 
     @property
     def full_attractions_admin(self):
-        return any([group.has_full_access('attractions_admin') for group in self.access_groups])
+        return any([group.has_full_access('attractions_admin') for group in self.valid_access_groups])
 
     @property
     def full_email_admin(self):
-        return any([group.has_full_access('email_admin') for group in self.access_groups])
+        return any([group.has_full_access('email_admin') for group in self.valid_access_groups])
 
     @property
     def full_registration_admin(self):
-        return any([group.has_full_access('registration') for group in self.access_groups])
+        return any([group.has_full_access('registration') for group in self.valid_access_groups])
 
     def max_level_access(self, site_section_or_page, read_only=False):
-        write_access_list = [int(group.access.get(site_section_or_page, 0)) for group in self.access_groups]
-        read_access_list = [int(group.read_only_access.get(site_section_or_page, 0)) for group in self.access_groups]
+        write_access_list = [int(group.access.get(site_section_or_page, 0)) for group in self.valid_access_groups]
+        read_access_list = [int(group.read_only_access.get(site_section_or_page, 0)) for group in self.valid_access_groups]
         return max(write_access_list + read_access_list) if read_only else max(write_access_list)
 
     @presave_adjustment

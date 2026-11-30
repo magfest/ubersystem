@@ -303,6 +303,9 @@ class Root:
         """
         attendee = load_attendee(session, params)
 
+        if attendee.is_new and not c.CURRENT_ADMIN.can_create_badges:
+            raise HTTPRedirect('../accounts/homepage?message={}', "You do not have permission to create badges.")
+
         reg_station_id = cherrypy.session.get('reg_station', '')
         workstation_assignment = session.query(WorkstationAssignment
                                                ).filter_by(reg_station_id=reg_station_id or -1).first()
@@ -768,6 +771,10 @@ class Root:
                 session.add(replacement_attendee)
                 session.delete_from_group(attendee, attendee.group)
                 message = 'Attendee deleted, but this badge is still available to be assigned to someone else in the same group.'
+        elif not c.CURRENT_ADMIN.can_delete_badges:
+            message = 'You do not have permission to delete badges.'
+            if return_msg:
+                return False, message
         else:
             session.delete(attendee)
             message = 'Attendee deleted'
@@ -1637,6 +1644,9 @@ class Root:
     def attendee_form(self, session, message='', tab_view=None, **params):
         attendee = load_attendee(session, params)
 
+        if attendee.is_new and not c.CURRENT_ADMIN.can_create_badges:
+            return "<div id='attendeeData' style='padding: 10px;'> You do not have permission to create badges.</div>"
+
         forms = load_forms(params, attendee, ['PersonalInfo', 'AdminBadgeExtras', 'AdminConsents', 'AdminStaffingInfo',
                                               'AdminBadgeFlags', 'BadgeAdminNotes', 'OtherInfo'])
 
@@ -1725,8 +1735,10 @@ class Root:
     @attendee_view
     def update_attendee(self, session, message='', success=False, **params):
         attendee = load_attendee(session, params)
+        if attendee.is_new and not c.CURRENT_ADMIN.can_create_badges:
+            message = "You do not have permission to create badges."
 
-        if cherrypy.request.method == 'POST':
+        if cherrypy.request.method == 'POST' and not message:
             message = save_attendee(session, attendee, params)
 
         if not message:

@@ -121,7 +121,9 @@
     </div>
 
     <div class="col flex-grow-1">
+        {% if c.CURRENT_ADMIN.can_create_badges %}
         <a class="btn btn-primary" href="form?id=None">Add an attendee</a>
+        {% endif %}
 
         {% if c.HAS_REG_ADMIN_ACCESS and search_results and attendees %}
         <a class="btn btn-success" href="#" onClick="exportSearch()">Export Current Search</a>
