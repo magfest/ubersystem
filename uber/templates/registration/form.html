@@ -199,9 +199,11 @@
   <input type="hidden" name="id" value="{{ attendee.id }}">
 </form>
 {% endif %}
-{% for badge in attendee.allocated_badges|rejectattr('active') %}
+{% for badge in attendee.allocated_badges %}
+{% if badge != attendee.active_badge %}
 <form method="post" id="activate_badge-{{ badge.id }}" action="activate_badge"><input type="hidden" name="id" value="{{ badge.id }}"></form>
 <form method="post" id="undo_badge_pickup-{{ badge.id }}" action="undo_badge_pickup"><input type="hidden" name="id" value="{{ badge.id }}"></form>
+{% endif %}
 {% endfor %}
 
 {{ form_macros.form_validation('attendee-form') }}

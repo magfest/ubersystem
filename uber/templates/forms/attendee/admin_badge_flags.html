@@ -53,7 +53,8 @@ get noBadgeNumText() { return this.preassignedBadge() ? 'Use next available badg
             Besides their current badge (#{{ attendee.badge_num }}), t{% else %}T{% endif %}his
             attendee has previously been allocated the following badges:
             <ul>
-                {% for badge in attendee.allocated_badges|rejectattr('active') %}
+                {% for badge in attendee.allocated_badges %}
+                {% if badge != attendee.active_badge %}
                 <li>
                     Badge #{{ badge.ident }}
                     {% if badge.picked_up %}| Picked up {{ badge.picked_up_local|datetime("%B %-d, %-I:%M %p") }}{% endif %}
@@ -63,6 +64,7 @@ get noBadgeNumText() { return this.preassignedBadge() ? 'Use next available badg
                     <button type="submit" class="btn btn-sm btn-warning" form="undo_badge_pickup-{{ badge.id }}">Undo Badge Pickup</button>
                     {% endif %}
                 </li>
+                {% endif %}
                 {% endfor %}
             </ul>
         </div>
