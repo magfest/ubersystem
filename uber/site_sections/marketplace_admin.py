@@ -4,24 +4,64 @@ from datetime import datetime
 from pytz import UTC
 from sqlalchemy import or_, and_
 from sqlalchemy.orm import joinedload
+from wtforms.validators import ValidationError
 
 from uber.config import c
 from uber.decorators import all_renderable, ajax, xlsx_file
 from uber.email import EmailService
 from uber.errors import HTTPRedirect
 from uber.forms import load_forms
-from uber.models import Attendee, BadgeInfo, Tracking, ArtistMarketplaceApplication, Email, PageViewTracking, ReceiptTransaction
+from uber.models import Attendee, BadgeInfo, Tracking, ArtistAlleyInfo, ArtistMarketplaceApplication, Email, PageViewTracking, ReceiptTransaction
 from uber.utils import check, remove_opt, validate_model, SignNowRequest
+from uber.validations import badge_num_has_badge
 
 
 @all_renderable()
 class Root:
     def index(self, session, message=''):
+        form_list = ["ArtistAlleyForm"]
+        forms = load_forms({}, ArtistAlleyInfo(), form_list)
+
         return {
             'message': message,
-            'applications': session.query(ArtistMarketplaceApplication).all()
+            'applications': session.query(ArtistMarketplaceApplication).all(),
+            'forms': forms,
         }
-    
+
+    def artist_alley_form(self, session, **params):
+        if cherrypy.request.method != 'POST':
+            raise HTTPRedirect('index')
+
+        try:
+            attendee = badge_num_has_badge(params.get('badge_num'))
+        except ValidationError as e:
+            message = str(e)
+        else:
+            artist_info = attendee.artist_alley_info or ArtistAlleyInfo(attendee_id=attendee.id)
+            forms_list = ["ArtistAlleyForm"]
+            forms = load_forms(params, artist_info, forms_list)
+            for form in forms.values():
+                form.populate_obj(artist_info, is_admin=True)
+            session.add(artist_info)
+            success_base = f"Artist info for {attendee.full_name}"
+            raise HTTPRedirect('index?message={}', f"{success_base} added!" if artist_info.is_new else f"{success_base} updated!")
+
+    @ajax
+    def validate_artist_alley_info(self, session, form_list=[], **params):
+        artist_info = ArtistAlleyInfo()
+
+        if not form_list:
+            form_list = ["ArtistAlleyForm"]
+        elif isinstance(form_list, str):
+            form_list = [form_list]
+        forms = load_forms(params, artist_info, form_list)
+
+        all_errors = validate_model(session, forms, artist_info, is_admin=True)
+        if all_errors:
+            return {"error": all_errors}
+
+        return {"success": True}
+
     def set_status(self, session, status=None, **params):
         if not status:
             raise HTTPRedirect('index?message={}', "Please select a status to set applications to.")
@@ -203,6 +243,31 @@ class Root:
                 app.seating_requests,
                 app.accessibility_requests,
                 app.admin_notes,
+            ])
+
+        out.writerows(header_row, rows)
+
+    @xlsx_file
+    def all_artist_alley_artists(self, out, session):
+        header_row = [
+            'App ID',
+            'Attendee ID',
+            'Artist Name',
+            'Badge #'
+            'IBT Number',
+            'Day(s) Vended',
+            ]
+        
+        rows = []
+        
+        for artist in session.query(ArtistAlleyInfo).all():
+            rows.append([
+                artist.id,
+                artist.attendee_id,
+                artist.artist_name,
+                artist.badge_num,
+                artist.tax_number,
+                ' / '.join(artist.days_labels),
             ])
 
         out.writerows(header_row, rows)

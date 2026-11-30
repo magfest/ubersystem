@@ -640,6 +640,8 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     
     marketplace_application: 'ArtistMarketplaceApplication' = Relationship(
         back_populates="attendee", sa_relationship_kwargs={'cascade': 'all,delete-orphan', 'passive_deletes': True})
+    artist_alley_info: 'ArtistAlleyInfo' = Relationship(
+            back_populates="attendee", sa_relationship_kwargs={'cascade': 'all,delete-orphan', 'passive_deletes': True})
     
     escalation_tickets: list['EscalationTicket'] = Relationship(
         back_populates="attendees", sa_relationship_kwargs={'lazy': 'select', 'secondary': "attendee_escalation_ticket"})

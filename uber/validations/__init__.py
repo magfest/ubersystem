@@ -68,6 +68,16 @@ def which_required_region(field_name, check_placeholder=False, check_lambda=lamb
     return region_validation
 
 
+def badge_num_has_badge(badge_num, session=None):
+    session = session or Session()
+    attendee = session.query(Attendee).join(Attendee.active_badge).filter(BadgeInfo.ident == badge_num).first()
+    if not attendee:
+        raise ValidationError(f'No attendee has badge number {badge_num}.')
+    if not attendee.has_badge:
+        raise ValidationError(f'{attendee.full_name}\'s badge is currently {attendee.badge_status_label}.')
+    return attendee
+
+
 address_required_validators = {
     'address1': "Please enter a street address.",
     'city': "Please enter a city.",
