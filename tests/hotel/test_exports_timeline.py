@@ -11,7 +11,8 @@ import pytest
 from pytz import UTC
 
 from uber.hotel.exports import (changed_rooms_between, hotel_activity_timeline,
-                                render_booking_export, store_export_file,
+                                render_booking_export, render_portal_csv,
+                                store_export_file,
                                 unprocessed_imports)
 from uber.models.hotel import HotelImportFile
 from uber.models.tracking import Tracking
@@ -571,3 +572,49 @@ def test_timeline_counts_only_changes_the_hotel_has_yet_to_see(session):
     rows = changed_rooms_between(session, hotel.id, export.exported_at, None, exclude_imports=True)
     assert {row['assignment_id']: [f for f, _, _ in row['changes']] for row in rows} == {
         roommates.id: ['roommates or guest details'], edited.id: ['special_requests']}
+
+
+def _json_export(session, hotel, bookings):
+    import json
+    return store_export_file(session, hotel, json.dumps({'bookings': bookings}).encode('utf-8'),
+                             'pull.json', 'application/json', source='api', record_count=len(bookings))
+
+
+BOOKING = {
+    'assignment_id': 'ra-1', 'confirmation_num': '12345', 'legal_first_name': 'Ada', 'legal_last_name': 'Love, Jr',
+    'check_in_date': '2027-01-07', 'check_out_date': '2027-01-10', 'room_type': 'King', 'suite_type': None,
+    'partition_name': 'Staff', 'assignment_reason': 'Lottery', 'payment_code': 'IPO', 'cc_last_four': '4242',
+    'cc_token': 'tok_secret', 'address1': '1 Main St', 'city': 'Oxon Hill', 'region': 'MD', 'zip_code': '20745',
+    'country': 'US', 'special_requests': 'Low floor', 'ada_requests': 'Roll-in shower', 'wants_ada': True,
+    'is_cancelled': False, 'num_occupants': 3,
+    'guests': [{'legal_first_name': 'Grace', 'legal_last_name': 'Hopper', 'email': 'g@example.com', 'cellphone': '1'},
+               {'legal_first_name': 'Alan', 'legal_last_name': 'Turing', 'email': 'a@example.com', 'cellphone': '2'}],
+}
+
+
+def _csv_rows(data):
+    import csv
+    from io import StringIO
+    return list(csv.reader(StringIO(data.decode('utf-8'))))
+
+
+def test_portal_csv_layout(session):
+    entry = _json_export(session, make_hotel(session), [BOOKING, {'assignment_id': 'ra-2', 'require_cc': False}])
+    filename, data, error = render_portal_csv(entry)
+    header, first, second = _csv_rows(data)
+    row = dict(zip(header, first))
+
+    assert error is None and filename == 'pull.csv'
+    assert row['Last Name'] == 'Love, Jr'
+    assert (row['Wants ADA'], row['Cancelled']) == ('Y', 'N')
+    assert 'tok_secret' not in data.decode('utf-8')
+    assert dict(zip(header, second))['Payment Code'] == 'RT'
+    assert header[0] == 'Uber Room ID' and header[-4:] == [
+        'Roommate 2 Last Name', 'Roommate 2 First Name', 'Roommate 2 Email', 'Roommate 2 Phone']
+    assert (row['Check-In'], row['Occupants'], row['Payment Code']) == ('2027-01-07', '3', 'IPO')
+    assert (row['Roommate 1 Email'], row['CC Number']) == ('g@example.com', '****4242')
+
+
+def test_portal_csv_refuses_spreadsheet_exports(session):
+    entry = store_export_file(session, make_hotel(session), b'a,b\n1,2\n', 'first.csv', 'text/csv', source='admin')
+    assert render_portal_csv(entry)[2]

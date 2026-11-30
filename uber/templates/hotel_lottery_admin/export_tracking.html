@@ -281,6 +281,11 @@
            class="btn btn-sm btn-outline-primary">
           <i class="fa fa-download"></i>
         </a>
+        {% if row.is_json %}
+        <a href="hotel_export_file_csv?id={{ row.file_id }}" class="btn btn-sm btn-outline-primary">
+          <i class="fa fa-download"></i> CSV
+        </a>
+        {% endif %}
         {% else %}
         <span class="text-muted small">not retained</span>
         {% endif %}
