@@ -47,7 +47,7 @@
         {% else %}
         <p>
             <strong><span class="text-danger">The hotel lottery is now closed.</span></strong>
-            {% if application.complete_or_processed %}
+            {% if application.has_entry %}
             You can view your entry details below.
             {% endif %}
         </p>
@@ -58,7 +58,7 @@
     {% else %}
         <p>
         {% if not application.parent_application %}
-            {% if not app_or_parent.complete_or_processed %}
+            {% if not app_or_parent.has_entry %}
                 {% if not application.entry_type %}
                 Please select an option below to enter the lottery.
                 {% else %}
@@ -66,7 +66,7 @@
                 {% endif %}
             {% else %}You can view and update your entry details below.{% endif %}
         {% else %}
-            {% if not app_or_parent.complete_or_processed %}
+            {% if not app_or_parent.has_entry %}
             Your {{ c.HOTEL_LOTTERY_GROUP_TERM|lower }} leader must review and complete their lottery entry for your group to be entered in the lottery.
             {% else %}You can view your {{ c.HOTEL_LOTTERY_GROUP_TERM|lower }}'s entry and update your contact information below.
             {% endif %}
@@ -115,7 +115,7 @@
     {% endif %}
     <hr/>
 
-    {% if app_or_parent.complete_or_processed %}
+    {% if app_or_parent.has_entry %}
     <h2>Hotel Contact Information</h2>
     {% import 'forms/macros.html' as form_macros with context %}
     {{ form_macros.form_validation('contact-info-form', 'validate_hotel_lottery', form_list=['LotteryInfo']) }}

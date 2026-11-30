@@ -42,6 +42,16 @@
     <i class="fa fa-filter"></i> Advanced Filters
   </a>
   {% if advanced_filters %}<span class="badge bg-info ms-2">{{ advanced_filters|length }} filter{{ advanced_filters|length|pluralize }} active</span>{% endif %}
+  <form method="post" action="request_reconfirmation" class="d-inline float-end"
+        onsubmit="return confirm('This puts {{ reconfirm_count }} eligible entr{{ reconfirm_count|pluralize('y', 'ies') }} on hold and emails each entrant a link to confirm they still want a room. Entries stay out of lottery runs until confirmed; roommates follow their leader. Continue?');">
+    {{ csrf_token() }}
+    <input type="hidden" name="search_text" value="{{ search_text }}" />
+    {% for name, value in advanced_filters.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}" />{% endfor %}
+    <button type="submit" class="btn btn-sm btn-outline-danger" {% if not reconfirm_count %}disabled{% endif %}
+            title="Eligible entries{% if search_results %} matching this search and these filters{% endif %}: complete, not a roommate, attendee still lottery-eligible, not holding a pending award.">
+      <i class="fa fa-envelope"></i> Ask {{ reconfirm_count }} eligible entr{{ reconfirm_count|pluralize('y', 'ies') }} to reconfirm
+    </button>
+  </form>
 </div>
 <div class="collapse{% if advanced_filters %} show{% endif %}" id="advancedSearch">
   <form method="get" action="index" class="card card-body mb-3">

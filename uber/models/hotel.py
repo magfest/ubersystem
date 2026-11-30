@@ -285,6 +285,10 @@ class LotteryApplication(MagModel, table=True):
     @property
     def application_status_str(self):
         app_or_parent = self.app_or_parent
+        if app_or_parent.status == c.NEEDS_CONFIRMATION:
+            who = "you confirm you" if app_or_parent is self else \
+                f"your {c.HOTEL_LOTTERY_GROUP_TERM.lower()} leader confirms they"
+            return f"on hold in the hotel lottery until {who} still want a room"
         if not app_or_parent.complete_or_processed:
             return "NOT entered in the hotel room or suite lottery"
 
@@ -351,6 +355,13 @@ class LotteryApplication(MagModel, table=True):
         return bool(rooms) and all(ra.status == c.EXPIRED for ra in rooms)
 
     @property
+    def reconfirmation_pending(self):
+        """This entrant has been asked to confirm interest and has not since.
+        NEEDS_CONFIRMATION entries sit out lottery runs until they do."""
+        return self.status == c.NEEDS_CONFIRMATION or bool(self.confirmation_requested_at and (
+            not self.last_confirmed_at or self.last_confirmed_at < self.confirmation_requested_at))
+
+    @property
     def can_reenter(self):
         return self.status in [c.PARTIAL, c.WITHDRAWN, c.CANCELLED, c.REMOVED]
 
@@ -371,6 +382,11 @@ class LotteryApplication(MagModel, table=True):
     @property
     def complete_or_processed(self):
         return self.status in [c.COMPLETE, c.PROCESSED] or self.finalized
+
+    @property
+    def has_entry(self):
+        """A finished entry, including one on hold awaiting confirmation."""
+        return self.complete_or_processed or self.status == c.NEEDS_CONFIRMATION
 
     def sync_award_status(self, session):
         """Recompute this application's award state from its rooms: AWARDED
@@ -394,7 +410,8 @@ class LotteryApplication(MagModel, table=True):
         ended = session.query(RoomAssignment).filter(
             RoomAssignment.lottery_application_id == self.id,
             RoomAssignment.status == c.CANCELLED)
-        if self.status in (c.COMPLETE, c.CANCELLED) and live.filter(RoomAssignment.is_released).count():
+        if self.status in (c.COMPLETE, c.NEEDS_CONFIRMATION, c.CANCELLED) \
+                and live.filter(RoomAssignment.is_released).count():
             self.status = c.AWARDED
             session.add(self)
         elif not live.count() and self.status in (c.AWARDED, c.PROCESSED) and ended.count():
@@ -615,6 +632,8 @@ class LotteryApplication(MagModel, table=True):
     @property
     def homepage_link(self):
         entry_text = 'Suite Lottery Entry' if self.entry_type == c.SUITE_ENTRY else 'Room Lottery Entry'
+        if self.status == c.NEEDS_CONFIRMATION:
+            return f'index?id={self.id}', 'Confirm Lottery Interest'
         if self.status in [c.COMPLETE, c.PROCESSED]:
             prepend = "View " if c.ATTENDEE_ACCOUNTS_ENABLED else ""
             return f'index?attendee_id={self.attendee.id}', f'{prepend}{entry_text}'

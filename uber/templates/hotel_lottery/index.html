@@ -41,10 +41,7 @@
        request was made). Confirming stamps last_confirmed_at and clears the
        banner; LotteryRun.confirmation_window_start gates the next run on
        this timestamp. #}
-    {% set _needs_confirm = application.confirmation_requested_at and (
-        not application.last_confirmed_at
-        or application.last_confirmed_at < application.confirmation_requested_at
-    ) %}
+    {% set _needs_confirm = application.reconfirmation_pending %}
     {% if _needs_confirm %}
     <div class="alert alert-info d-flex justify-content-between align-items-center">
       <div>
