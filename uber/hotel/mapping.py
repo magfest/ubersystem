@@ -28,11 +28,12 @@ log = logging.getLogger(__name__)
 # booking a row refers to.
 TARGET_FIELDS = [
     {'key': 'match.ignore', 'label': 'Ignore this column', 'kind': 'text'},
+    {'key': 'match.confirmation_num', 'label': 'Match on: our confirmation number', 'kind': 'text'},
     {'key': 'match.email', 'label': 'Match on: email', 'kind': 'text'},
     {'key': 'match.first_name', 'label': 'Match on: first name', 'kind': 'text'},
     {'key': 'match.last_name', 'label': 'Match on: last name', 'kind': 'text'},
     {'key': 'match.pattern', 'label': 'Match on: combined name (pattern)', 'kind': 'pattern'},
-    {'key': 'match.room_type', 'label': 'Match on: room type', 'kind': 'enum:room_type'},
+    {'key': 'match.room_type', 'label': 'Room type', 'kind': 'enum:room_type'},
     {'key': 'assignment.hotel_confirmation_number',
      'label': 'Acknowledgement / confirmation number', 'kind': 'text'},
     {'key': 'assignment.cancellation_confirmation_number',
@@ -42,7 +43,7 @@ TARGET_FIELDS = [
     {'key': 'assignment.room_number', 'label': 'Room number', 'kind': 'text'},
     {'key': 'assignment.special_requests', 'label': 'Special requests', 'kind': 'text'},
     {'key': 'assignment.hotel_rewards_number', 'label': 'Rewards number', 'kind': 'text'},
-    {'key': 'attendee.email', 'label': 'Guest email', 'kind': 'text'},
+    {'key': 'attendee.email', 'label': 'Guest email (match only)', 'kind': 'text'},
     {'key': 'attendee.hotel_first_name', 'label': 'Guest first name', 'kind': 'text'},
     {'key': 'attendee.hotel_last_name', 'label': 'Guest last name', 'kind': 'text'},
     {'key': 'assignment.payment_type', 'label': 'Payment type', 'kind': 'enum:payment_type'},
@@ -50,9 +51,25 @@ TARGET_FIELDS = [
 
 TARGETS_BY_KEY = {field['key']: field for field in TARGET_FIELDS}
 
-# Fields a sync button may write. Match-only keys are excluded by construction.
+# Narrows the match and, once matched, can move the booking to that block.
+ROOM_TYPE_KEY = 'match.room_type'
+
+# Fields a sync button may write. Guest email only ever identifies a booking.
 WRITABLE_KEYS = [f['key'] for f in TARGET_FIELDS
-                 if f['key'].startswith(('assignment.', 'attendee.'))]
+                 if f['key'] == ROOM_TYPE_KEY
+                 or (f['key'].startswith(('assignment.', 'attendee.'))
+                     and f['key'] != 'attendee.email')]
+
+# Fields the review page may apply to every matched row at once.
+BULK_KEYS = [
+    'assignment.hotel_confirmation_number',
+    'assignment.cancellation_confirmation_number',
+    'assignment.assigned_check_in_date',
+    'assignment.assigned_check_out_date',
+    ROOM_TYPE_KEY,
+    'assignment.payment_type',
+    'assignment.hotel_rewards_number',
+]
 
 # The format in the sample room list MAGFest receives. Keys are what
 # parse_spreadsheet's _normalize produces, which keeps the punctuation:
@@ -80,6 +97,18 @@ BUILTIN_ROOM_LIST = {
     },
 }
 
+# A bare list of hotel numbers keyed by our own confirmation number.
+BUILTIN_CONFIRMATION_LIST = {
+    'name': 'Confirmation number list',
+    'description': 'Our confirmation number with the hotel confirmation '
+                   'and/or cancellation number.',
+    'column_map': {
+        'confirmation_num': 'match.confirmation_num',
+        'hotel_confirmation_number': 'assignment.hotel_confirmation_number',
+        'hotel_cancellation_number': 'assignment.cancellation_confirmation_number',
+    },
+}
+
 # How many parsed rows are frozen onto a HotelImportFile as JSONB. Larger
 # files re-read the retained file from disk (see full_parsed_rows).
 STORED_ROW_CAP = 500
@@ -102,9 +131,8 @@ def detect_template(session, fieldnames, hotel=None, template_id=None):
     """Which template to read this upload with.
 
     Explicit choice, then the hotel's default, then the best signature match
-    above a threshold, then the built-in format. None means fall back to the
-    older confirmation-number-keyed import, so an unrecognized file behaves
-    exactly as it did before templates existed.
+    above a threshold, then the built-in formats. None means nothing
+    recognized the file; it waits for an admin to pick a format.
     """
     from uber.models.hotel import ImportMappingTemplate
 
@@ -129,6 +157,8 @@ def detect_template(session, fieldnames, hotel=None, template_id=None):
 
     if _signature_overlap(signature, signature_for(BUILTIN_ROOM_LIST['column_map'])) >= 0.6:
         return builtin_template()
+    if 'confirmation_num' in fieldnames:
+        return _PlainTemplate(BUILTIN_CONFIRMATION_LIST)
     return None
 
 
@@ -326,13 +356,14 @@ def match_row_detail(session, mapped, hotel_id=None):
 
     status is 'matched' for exactly one candidate, 'ambiguous' for several,
     and 'unmatched' for none. Precedence runs from the most reliable key
-    down: an acknowledgement number we already recorded identifies a booking
+    down: our own confirmation number identifies every room on its booking,
+    an acknowledgement number we already recorded identifies a booking
     outright, then email, then name, each narrowed by room type and check-in
     date when the row carries them. The room's leader is tried before its
     roommates; via is 'roommate' when only a roommate fit, so callers know
     the row's guest details are not the leader's.
     """
-    from uber.models import Attendee
+    from uber.models import Attendee, LotteryApplication
     from uber.models.hotel import HotelRoomInventory, RoomAssignment, room_assignment_occupant
 
     def _scoped(query):
@@ -359,6 +390,15 @@ def match_row_detail(session, mapped, hotel_id=None):
                  Attendee.last_name.ilike(last)),
             and_(Attendee.hotel_first_name.ilike(first),
                  Attendee.hotel_last_name.ilike(last))))).all()
+
+    our_number = mapped.get('match.confirmation_num', '').strip()
+    if our_number:
+        booked = _scoped(session.query(RoomAssignment).join(
+            LotteryApplication,
+            LotteryApplication.id == RoomAssignment.lottery_application_id).filter(
+            LotteryApplication.confirmation_num == our_number)).all()
+        if booked:
+            return booked, 'matched', ''
 
     confirmation = mapped.get('assignment.hotel_confirmation_number', '').strip()
     if confirmation:
@@ -520,6 +560,8 @@ def _narrow(candidates, mapped):
 
 
 def _current_value(ra, key):
+    if key == ROOM_TYPE_KEY:
+        return (ra.inventory.display_name or '') if ra and ra.inventory else ''
     scope, _, attr = key.partition('.')
     target = ra if scope == 'assignment' else (ra.attendee if ra else None)
     if target is None:
@@ -545,14 +587,41 @@ def diff_row(ra, mapped, via=''):
         if not imported:
             continue
         current = _current_value(ra, key) if ra is not None else ''
+        if key == ROOM_TYPE_KEY:
+            # Same loose comparison the match uses.
+            changed = imported.casefold() not in (current or '').casefold()
+        else:
+            changed = imported.casefold() != (current or '').strip().casefold()
         out.append({
             'key': key,
             'label': TARGETS_BY_KEY[key]['label'],
             'imported': imported,
             'current': current,
-            'changed': imported.casefold() != (current or '').strip().casefold(),
+            'changed': changed,
         })
     return out
+
+
+def _sync_room_type(session, ra, value):
+    """Move a booking to the block of its own hotel with this type name."""
+    from uber.models.hotel import HotelRoomInventory
+
+    value = (value or '').strip()
+    hotel_id = ra.inventory.hotel_id if ra.inventory else None
+    if not value or not hotel_id:
+        return False, 'That booking has no hotel to find the room type in.'
+    blocks = [inv for inv in session.query(HotelRoomInventory).filter_by(hotel_id=hotel_id)
+              if (inv.display_name or '').casefold() == value.casefold()]
+    if not blocks:
+        return False, f'No room block at this hotel is named {value}.'
+    if ra.inventory not in blocks:
+        if len(blocks) > 1:
+            return False, f'Several room blocks are named {value}; change it on the booking.'
+        with hotel_sourced_changes(session):
+            ra.inventory = blocks[0]
+            ra.inventory_id = blocks[0].id
+            session.add(ra)
+    return True, 'Room type updated.'
 
 
 def sync_value(session, ra, key, value):
@@ -560,6 +629,8 @@ def sync_value(session, ra, key, value):
     every sync button and the auto-apply path share its coercion."""
     if key not in WRITABLE_KEYS:
         return False, 'That field cannot be synced.'
+    if key == ROOM_TYPE_KEY:
+        return _sync_room_type(session, ra, value)
 
     scope, _, attr = key.partition('.')
     target = ra if scope == 'assignment' else ra.attendee
@@ -659,8 +730,7 @@ def prepare_import_review(session, record, raw, filename, template_id='',
     showing as changed immediately. Storage is capped at STORED_ROW_CAP rows;
     the retained file on disk covers the rest (see full_parsed_rows).
 
-    Returns a summary, or None when no template applies and the older
-    confirmation-number import already handled the file.
+    Returns a summary, or None when no format reads the file.
     """
     if template is None:
         template = detect_upload_template(session, raw, filename,

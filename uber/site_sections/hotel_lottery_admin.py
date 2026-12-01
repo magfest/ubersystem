@@ -71,7 +71,7 @@ from uber.hotel.queries import (attendee_name_filter, attendee_search_results,
 from uber.hotel.run_stats import lottery_run_stats
 from uber.hotel.waitlist import (WaitlistError, accept_waitlist_entry,
                                  sweep_eligible, fulfill_waitlist)
-from uber.utils import (Order, check_csrf, get_page, localized_now,
+from uber.utils import (Order, check_csrf, get_page, listify, localized_now,
                         redirect_with_params, validate_model)
 
 log = logging.getLogger(__name__)
@@ -647,15 +647,16 @@ def _apply_index_filters(session, applications, filters):
 
 def _reconfirm_pool(session, search_text, filters):
     """Entries a lottery run would consider (see build_eligible_applications),
-    narrowed by the index page's search and advanced filters. Roommates are
-    left out: they follow their leader's answer."""
+    plus those already asked and still on hold, narrowed by the index page's
+    search and advanced filters. Roommates are left out: they follow their
+    leader's answer."""
     applications = session.query(LotteryApplication)
     if search_text:
         results, _message = _search(session, search_text)
         applications = results if results is not None else applications.filter(sa.false())
     applications = _apply_index_filters(session, applications, filters)
     return applications.filter(
-        LotteryApplication.status == c.COMPLETE,
+        LotteryApplication.status.in_([c.COMPLETE, c.NEEDS_CONFIRMATION]),
         LotteryApplication.entry_type != c.GROUP_ENTRY,
         LotteryApplication.parent_application_id == None,  # noqa: E711
         LotteryApplication.attendee.has(Attendee.hotel_lottery_eligible == True),  # noqa: E712
@@ -773,7 +774,8 @@ class Root:
     def request_reconfirmation(self, session, search_text='', csrf_token=None, **params):
         """Move every eligible entry in the current index view to
         NEEDS_CONFIRMATION and email its entrant a link to confirm they still
-        want a room. Confirming (hotel_lottery.confirm_interest) restores COMPLETE."""
+        want a room. Confirming (hotel_lottery.confirm_interest) restores COMPLETE.
+        An entry already on hold is left as it is and only emailed again."""
         search_text = search_text.strip()
         filters = _parse_index_filters(params)
         if cherrypy.request.method != 'POST':
@@ -783,10 +785,13 @@ class Root:
         now = datetime.now(UTC)
         applications = _reconfirm_pool(session, search_text, filters).all()
         for app in applications:
-            app.status = c.NEEDS_CONFIRMATION
-            app.confirmation_requested_at = now
-            session.add(app)
-            EmailService.queue_email(session, 'hotel_lottery_confirm_interest', app)
+            waiting = app.status == c.NEEDS_CONFIRMATION
+            if not waiting:
+                app.status = c.NEEDS_CONFIRMATION
+                app.confirmation_requested_at = now
+                session.add(app)
+            # replace_unsent: a request still waiting to send is not doubled up.
+            EmailService.queue_email(session, 'hotel_lottery_confirm_interest', app, replace_unsent=waiting)
         session.commit()
         count = len(applications)
         raise HTTPRedirect(redirect_with_params(
@@ -1894,9 +1899,8 @@ class Root:
     def upload_confirmation_file(self, session, hotel_id=None, message='', **params):
         """Admin upload of a hotel confirmation/cancellation file.
 
-        Uses the same parsing, application, and file retention as the
-        uber-vault hotel portal, so admin-uploaded files appear in the exports
-        list alongside portal uploads.
+        Uses the same parsing and file retention as the uber-vault hotel
+        portal. Nothing is applied here; the upload is held for review.
         """
         if cherrypy.request.method != 'POST':
             raise HTTPRedirect('export_tracking')
@@ -1930,22 +1934,19 @@ class Root:
         # only flushes.
         session.commit()
 
-        record = result.get('record')
-        if record is not None:
-            review = mapping.prepare_import_review(
-                session, record, raw, filename, template=template)
-            session.commit()
-            if review:
-                raise HTTPRedirect(
-                    'review_import?id={}&message={}', record.id,
-                    f"Read {review['total']} row(s) with the "
-                    f"{review['template_name']} format. Review the changes below.")
+        record = result['record']
+        review = mapping.prepare_import_review(
+            session, record, raw, filename, template=template)
+        session.commit()
 
-        if result.get('error'):
-            message = f"File saved, but could not be parsed: {result['error']}"
+        if review:
+            message = (f"Read {review['total']} row(s) with the "
+                       f"{review['template_name']} format. Review the changes below.")
+        elif record.parse_error:
+            message = f"File saved, but could not be read: {record.parse_error}"
         else:
-            message = f"Imported {result['updated']} update(s), {result['unchanged']} unchanged."
-        raise HTTPRedirect('export_tracking?message={}', message)
+            message = "File saved, but no format recognized it. Choose a format to read it with."
+        raise HTTPRedirect('review_import?id={}&message={}', record.id, message)
 
     def import_templates(self, session, message=''):
         """The saved upload formats, with what each one is used by."""
@@ -2145,6 +2146,7 @@ class Root:
         review worked through over several sittings needs to be linkable.
         """
         from uber.hotel import mapping
+        from uber.models.hotel import ImportMappingTemplate
 
         record = session.query(HotelImportFile).get(id)
         if not record:
@@ -2173,7 +2175,9 @@ class Root:
         prepared = []
         for row in rows:
             ids = row.get('assignment_ids', [])
-            primary = by_id.get(ids[0]) if len(ids) == 1 else None
+            # Our own confirmation number matches every room on a booking.
+            primary = by_id.get(ids[0]) if ids and (
+                len(ids) == 1 or row.get('status') == 'matched') else None
             via = row.get('via', '')
             diff = mapping.diff_row(primary, row.get('mapped', {}), via=via) if primary else []
             prepared.append({
@@ -2213,8 +2217,46 @@ class Root:
                 'ambiguous': record.ambiguous_count,
                 'unmatched': record.unmatched_count,
             },
+            'import_templates': session.query(ImportMappingTemplate).filter_by(
+                active=True).order_by(ImportMappingTemplate.name).all(),
+            'bulk_fields': [(key, mapping.TARGETS_BY_KEY[key]['label'])
+                            for key in mapping.BULK_KEYS
+                            if any(key in (r.get('mapped') or {})
+                                   for r in (record.parsed_rows or []))],
             'message': message,
         }
+
+    def reread_import(self, session, id='', template_id='', csrf_token=None):
+        """Read a held upload again, with another format or the current
+        version of its own. Replaces its frozen rows; bookings are untouched."""
+        from uber.hotel import mapping
+
+        _require_post_csrf({'csrf_token': csrf_token}, redirect='export_tracking')
+
+        record = session.query(HotelImportFile).get(id)
+        if not record:
+            raise HTTPRedirect('export_tracking?message={}', 'Upload not found.')
+        if not record.filepath or not os.path.exists(record.filepath):
+            raise HTTPRedirect('review_import?id={}&message={}', record.id,
+                               'That stored upload is no longer on disk.')
+        with open(record.filepath, 'rb') as f:
+            raw = f.read()
+
+        template = mapping.detect_upload_template(
+            session, raw, record.filename, hotel=record.hotel,
+            template_id=template_id or None)
+        review = mapping.prepare_import_review(
+            session, record, raw, record.filename, template=template)
+        session.commit()
+
+        if review:
+            message = (f"Read {review['total']} row(s) with the "
+                       f"{review['template_name']} format.")
+        elif record.parse_error:
+            message = f"Could not read the file: {record.parse_error}"
+        else:
+            message = 'No format recognized this file. Choose one to read it with.'
+        raise HTTPRedirect('review_import?id={}&message={}', record.id, message)
 
     @ajax
     def sync_import_value(self, session, file_id='', row_index='', field='',
@@ -2297,6 +2339,31 @@ class Root:
             'room': ra.room_summary,
             'confirmation': ra.hotel_confirmation_number or '',
         } for ra in found]}
+
+    def apply_import_fields(self, session, id='', fields=None, csrf_token=None):
+        """Apply the chosen fields of every matched row to its booking."""
+        from uber.hotel import mapping
+        from uber.hotel.imports import apply_fields
+
+        _require_post_csrf({'csrf_token': csrf_token}, redirect='export_tracking')
+
+        record = session.query(HotelImportFile).get(id)
+        if not record:
+            raise HTTPRedirect('export_tracking?message={}', 'Upload not found.')
+
+        keys = [key for key in listify(fields or []) if key in mapping.BULK_KEYS]
+        if not keys:
+            raise HTTPRedirect('review_import?id={}&message={}', record.id,
+                               'Choose at least one field to apply.')
+
+        result = apply_fields(session, record, keys)
+        session.commit()
+        message = (f"Updated {result['updated']} row(s); "
+                   f"{result['unchanged']} already matched.")
+        if result['failed']:
+            message += (f" {result['failed']} value(s) could not be applied and "
+                        "are still listed under With changes.")
+        raise HTTPRedirect('review_import?id={}&message={}', record.id, message)
 
     def mark_import_processed(self, session, id='', status='processed',
                               csrf_token=None):

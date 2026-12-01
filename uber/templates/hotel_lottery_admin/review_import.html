@@ -21,7 +21,21 @@
       </div>
       {% if record.template %}
       <div class="small text-muted">Read with the {{ record.template.name }} format.</div>
+      {% elif not record.parsed_rows %}
+      <div class="small text-warning">No format has read this file yet.</div>
       {% endif %}
+      <form method="post" action="reread_import" class="d-flex gap-2 align-items-center mt-2"
+            onsubmit="return confirm('Read this file again with the chosen format? Rows matched by hand are matched afresh. Bookings are not changed.');">
+        {{ csrf_token() }}
+        <input type="hidden" name="id" value="{{ record.id }}" />
+        <select class="form-select form-select-sm w-auto" name="template_id" aria-label="Format">
+          <option value="">Detect automatically</option>
+          {% for tpl in import_templates %}
+          <option value="{{ tpl.id }}"{% if tpl.id == record.template_id %} selected{% endif %}>{{ tpl.name }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit" class="btn btn-sm btn-outline-primary">Re-read with this format</button>
+      </form>
       {% if record.parse_error %}
       <div class="alert alert-danger mt-2 mb-0">{{ record.parse_error }}</div>
       {% endif %}
@@ -45,6 +59,29 @@
     <a href="download_import_file?id={{ record.id }}" class="btn btn-sm btn-outline-secondary">
       Download original
     </a>
+    {% if counts.matched and bulk_fields %}
+    <div class="dropdown d-inline">
+      <button type="button" class="btn btn-sm btn-primary dropdown-toggle"
+              data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
+        Apply to all matched rows
+      </button>
+      <form method="post" action="apply_import_fields" class="dropdown-menu dropdown-menu-end p-3"
+            style="min-width: 18rem;"
+            onsubmit="return confirm('Write the ticked fields from every matched row onto its booking?');">
+        {{ csrf_token() }}
+        <input type="hidden" name="id" value="{{ record.id }}" />
+        {% for key, label in bulk_fields %}
+        <div class="form-check">
+          <input class="form-check-input" type="checkbox" name="fields" value="{{ key }}"
+                 id="bulk-{{ loop.index }}"
+                 {% if key.endswith('confirmation_number') %}checked{% endif %} />
+          <label class="form-check-label small" for="bulk-{{ loop.index }}">{{ label }}</label>
+        </div>
+        {% endfor %}
+        <button type="submit" class="btn btn-sm btn-primary mt-2">Apply</button>
+      </form>
+    </div>
+    {% endif %}
     <form method="post" action="mark_import_processed" class="d-inline">
       {{ csrf_token() }}
       <input type="hidden" name="id" value="{{ record.id }}" />

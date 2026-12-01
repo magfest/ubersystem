@@ -1938,19 +1938,12 @@ class HotelLookup:
     @api_auth('api_update')
     def import_confirmation_file(self, reference=None, filename=None, file=None, uploaded_by=None):
         """
-        Apply hotel confirmation and/or cancellation numbers from an uploaded file.
+        Receive a hotel's confirmation/cancellation or room-list file.
 
         uber-vault forwards the raw uploaded file (base64) verbatim and ubersystem
-        owns parsing. Supports CSV and XLSX (first sheet, first row is the header).
-        Columns are matched case-insensitively with spaces treated as underscores:
-
-          - confirmation_num (required key; identifies the attendee booking)
-          - hotel_confirmation_number (optional)
-          - hotel_cancellation_number (optional)
-
-        A file may carry either or both hotel-number columns; whichever are
-        present are applied, keyed by confirmation_num. Unknown columns are
-        ignored and rows that don't match a known booking are skipped. Returns
+        owns parsing. Supports CSV and XLSX. The file is retained and held for
+        admin review; nothing is written to bookings here, so `updated` and
+        `unchanged` are always 0 and `changes` is empty. Returns
         {updated, unchanged, changes}.
 
         `reference` identifies the uploading hotel the same way
@@ -1961,13 +1954,10 @@ class HotelLookup:
         `uploaded_by` is the authenticated portal username of the uploader; it's
         recorded for the exports page "Uploaded By" column (display/audit only).
 
-        Files in a recognized room-list format (an ImportMappingTemplate, the
-        uploading hotel's default, or the built-in layout) additionally get
-        the same review preparation as admin uploads: rows are frozen onto
-        the retained file, confirmation/cancellation numbers are auto-applied
-        for unambiguous matches, and the upload appears as pending review on
-        the exports page. A `review` key with {total, template_name, counts}
-        is added to the response when that happens.
+        Files in a recognized format (an ImportMappingTemplate, the uploading
+        hotel's default, or a built-in layout) have their rows frozen onto the
+        retained file, and a `review` key with {total, template_name, counts}
+        is added to the response.
 
         The raw file is retained for later debugging; uber-vault rejects any
         file containing a card number before calling this, so the file is

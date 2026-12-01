@@ -1163,7 +1163,7 @@ if c.HOTEL_LOTTERY_STAFF_START or c.HOTEL_LOTTERY_FORM_START:
     HotelLotteryEmailFixture(
         f'{c.EVENT_NAME_AND_YEAR} Hotel Lottery Notification',
         'hotel/award_notification.html',
-        "lambda a: a.status == c.AWARDED and a.booking_url_ready",
+        "lambda a: a.status == c.AWARDED",
         'hotel_lottery_awarded'
     )
 

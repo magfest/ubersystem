@@ -179,7 +179,7 @@ def _eligible_attendees(session, monkeypatch, **kwargs):
 
 def test_eligible_attendees_full_false_string_returns_bare_ids(
         session, monkeypatch):
-    eligible = make_attendee(session, hotel_eligible=True)
+    eligible = make_attendee(session, badge_type=c.STAFF_BADGE, hotel_eligible=True)
 
     result = _eligible_attendees(session, monkeypatch, full='false')
     assert eligible.id in result
@@ -192,7 +192,7 @@ def test_eligible_attendees_full_false_string_returns_bare_ids(
 
 
 def test_eligible_attendees_full_dict_shape(session, monkeypatch):
-    eligible = make_attendee(session, hotel_eligible=True)
+    eligible = make_attendee(session, badge_type=c.STAFF_BADGE, hotel_eligible=True)
 
     for full in (True, 'true'):
         result = _eligible_attendees(session, monkeypatch, full=full)
@@ -200,8 +200,7 @@ def test_eligible_attendees_full_dict_shape(session, monkeypatch):
         assert entry['first_name'] == eligible.first_name
         assert entry['hotel_eligible'] is True
         assert entry['staff_lottery_eligible'] is True
-        assert 'has_live_room' not in entry, \
-            'the query already excludes live rooms, so the key is meaningless'
+        assert entry['has_live_room'] is False
 
 
 # ---------------------------------------------------------------------------
