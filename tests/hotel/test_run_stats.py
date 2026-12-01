@@ -138,7 +138,8 @@ def test_run_without_snapshot_reports_no_comparison(session):
     assert stats['considered_count'] == 0
     assert stats['award_count'] == 1
     assert stats['group_sizes'] == [{'size': 1, 'awarded': 1, 'awarded_pct': 100.0,
-                                     'considered': 0, 'considered_pct': 0.0}]
+                                     'considered': 0, 'considered_pct': 0.0,
+                                     'won': 0, 'win_rate': None, 'relative': None}]
     assert stats['hotel_demand'][0]['first_choice_pct'] == 0.0
 
 
