@@ -65,10 +65,9 @@ def _lock_message(ra):
 
 def _require_unlocked(ra, attendee_id='', card=False):
     """Redirect back to the room editor if the room is locked. Card details
-    (`card=True`) are only locked by an export, so a room can still be secured
-    before its card deadline."""
-    locked = ra.export_locked if card else ra.changes_locked
-    if locked:
+    (`card=True`) are never locked, so a room can still be secured before its
+    card deadline."""
+    if not card and ra.changes_locked:
         raise HTTPRedirect(_room_url(ra.id, attendee_id, message=_lock_message(ra)))
 
 
@@ -87,7 +86,7 @@ def room_action(func=None, *, allow='leader', allow_inactive=False, card=False):
 
     Handles what every such handler repeats by hand: bounce GETs back to
     the room page, check CSRF, resolve `assignment_id` to a RoomAssignment
-    (consistent "Room not found." redirect), refuse export-locked rooms,
+    (consistent "Room not found." redirect), refuse locked rooms,
     refuse rooms that are no longer live, and verify the acting viewer may
     touch the room at all. By default only the room leader (booker) or a
     Hotel Lottery Admin passes; `allow='occupant'` also admits current
@@ -280,7 +279,7 @@ def _secure_flow_assignment(session, assignment_id, *, token=None,
                             require_token=False):
     """Shared guard chain for the ajax card-capture endpoints
     (create_vault_session / save_card_token / secure_room_callback):
-    resolve the assignment, refuse export-locked and non-live rooms,
+    resolve the assignment, refuse non-live rooms,
     and (optionally) require a card token.
 
     Returns (assignment, error) where exactly one is None. The error is
@@ -292,9 +291,6 @@ def _secure_flow_assignment(session, assignment_id, *, token=None,
     # Same booker gate as the secure_room page; reported as not-found so the id isn't confirmed.
     if not ra or not ra.is_released or not _can_view_as_attendee(session, ra.attendee_id):
         return None, {'error': 'Assignment not found.'}
-    if ra.export_locked:
-        return None, {'error': 'This booking has been transferred to the hotel '
-                               'and the card on file cannot be changed here.'}
     if not ra.is_live:
         return None, {'error': 'This room is not in a state that can be secured.'}
     if require_token and not token:
@@ -372,8 +368,8 @@ def _render_room_detail(session, assignment_id, attendee_id, message):
         # Card-reuse candidates: the leader's other live rooms that
         # already have a card on file AND share this room's vault scope
         # (so the token is actually valid here). Only offered when this
-        # room still needs a card and isn't locked.
-        if ra.require_cc and not ra.export_locked:
+        # room takes a card.
+        if ra.require_cc:
             card_source_rooms = [
                 other for other in _card_reuse_sources(session, ra)
                 if other.is_live]
@@ -877,9 +873,6 @@ class Root:
                 or not source.is_released or not target.is_released:
             _fail('Assignment not found.')
 
-        if target.export_locked:
-            _fail('This booking has been transferred to the hotel and the '
-                  'card on file cannot be changed here.')
         if not source.cc_token:
             _fail('That room has no card on file to reuse.')
         # A vaulted token is only valid within its own vault scope, so
@@ -1264,7 +1257,7 @@ class Root:
 
     # Each section of the room editor (hotel name, rewards #, special
     # requests) submits to its own POST so the editor doesn't need a
-    # single mega-form. All gate on `export_locked` first.
+    # single mega-form. All gate on `changes_locked` first.
 
     @requires_account(Attendee)
     def save_hotel_name(self, session, attendee_id,

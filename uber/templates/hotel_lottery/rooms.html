@@ -102,7 +102,7 @@
       <a href="room?id={{ room.id }}&attendee_id={{ attendee.id }}" class="btn btn-sm btn-outline-primary">
         {% if room.changes_locked %}View{% else %}Edit{% endif %}
       </a>
-      {% if not room.export_locked and room.require_cc and room.status == c.ASSIGNED %}
+      {% if room.require_cc and room.status == c.ASSIGNED %}
         <a href="secure_room?assignment_id={{ room.id }}&attendee_id={{ attendee.id }}" class="btn btn-sm btn-success">
           Secure
         </a>
@@ -147,7 +147,7 @@
           <a href="room?id={{ child.id }}&attendee_id={{ attendee.id }}" class="btn btn-sm btn-outline-primary">
             {% if child.changes_locked or not child.is_live %}View{% else %}Edit{% endif %}
           </a>
-          {% if not child.export_locked and child.require_cc and child.status == c.ASSIGNED %}
+          {% if child.require_cc and child.status == c.ASSIGNED %}
             <a href="secure_room?assignment_id={{ child.id }}&attendee_id={{ attendee.id }}" class="btn btn-sm btn-success">
               Secure
             </a>

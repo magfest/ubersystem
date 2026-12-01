@@ -1271,8 +1271,9 @@ class RoomAssignment(MagModel, table=True):
 
     @property
     def changes_locked(self):
-        """Attendees and staff can view this room but not edit or cancel it."""
-        return self.export_locked or self.room_changes_locked or self.staff_managed
+        """Attendees and staff can view this room but not edit or cancel it.
+        An export alone does not lock a room: later exports carry the changes."""
+        return self.room_changes_locked or self.staff_managed
 
     @property
     def staff_managed(self):
