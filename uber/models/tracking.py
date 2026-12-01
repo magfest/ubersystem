@@ -14,6 +14,7 @@ from sqlalchemy import Sequence
 from sqlalchemy.types import Boolean, Integer, DateTime, String, Uuid
 from sqlalchemy.dialects.postgresql.json import JSONB
 from sqlalchemy.ext.mutable import MutableDict
+from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import NoResultFound
 from typing import Any, ClassVar
 
@@ -27,8 +28,47 @@ from uber.models.types import Choice, DefaultColumn as Column, MultiChoice, utcn
 
 log = logging.getLogger(__name__)
 
-__all__ = ['PageViewTracking', 'ReportTracking', 'Tracking', 'TxnRequestTracking']
+__all__ = ['AccessTracking', 'PageViewTracking', 'ReportTracking', 'Tracking', 'TxnRequestTracking']
 
+
+class AccessTracking(MagModel, table=True):
+    when: datetime = Field(sa_type=DateTime(timezone=True), default_factory=lambda: datetime.now(UTC))
+    access_type: int = Field(sa_column=Column(Choice(c.ACCESS_TYPE_OPTS)))
+    who: str = ''
+    supervisor: str = ''
+    ip_address: str = ''
+    logged_in: datetime | None = Field(sa_type=DateTime(timezone=True), nullable=True)
+    logged_out: datetime | None = Field(sa_type=DateTime(timezone=True), nullable=True)
+
+    @property
+    def who_repr(self):
+        if self.supervisor:
+            return Markup(f'{self.who};<br/>{self.supervisor} (Supervisor)')
+        return self.who
+
+    @classmethod
+    def track_login(cls, session, login_type=c.ADMIN):
+        from uber.utils import get_origin_ip
+
+        session.add(AccessTracking(who=AdminAccount.admin_or_volunteer_name(session),
+                                    access_type=login_type,
+                                    supervisor=AdminAccount.supervisor_name() or '',
+                                    ip_address=get_origin_ip(),
+                                    logged_in=datetime.now(UTC),
+                                    ))
+        session.commit()
+
+    @classmethod
+    def track_logout(cls, session):
+        who = AdminAccount.admin_or_volunteer_name(session)
+        last_login = session.query(AccessTracking).filter(
+            AccessTracking.who == who).order_by(AccessTracking.logged_in.desc()).first()
+        if not last_login or last_login.logged_out != None:
+            log.error(f"Tried to track {who} logging out, but there was no valid login tracking entry.")
+        else:
+            last_login.logged_out = datetime.now(UTC)
+            session.add(last_login)
+            session.commit()
 
 class ReportTracking(MagModel, table=True):
     when: datetime = Field(sa_type=DateTime(timezone=True), default_factory=lambda: datetime.now(UTC))
@@ -47,7 +87,7 @@ class ReportTracking(MagModel, table=True):
     def track_report(cls, params):
         from uber.models import Session
         with Session() as session:
-            session.add(ReportTracking(who=AdminAccount.admin_or_volunteer_name(),
+            session.add(ReportTracking(who=AdminAccount.admin_or_volunteer_name(session),
                                        supervisor=AdminAccount.supervisor_name() or '',
                                        page=c.PAGE_PATH,
                                        params={key: val for key, val in params.items()
@@ -101,7 +141,7 @@ class PageViewTracking(MagModel, table=True):
                     return
 
             session.add(PageViewTracking(
-                who=AdminAccount.admin_or_volunteer_name(),
+                who=AdminAccount.admin_or_volunteer_name(session),
                 supervisor=AdminAccount.supervisor_name() or '',
                 page=c.PAGE_PATH, which=which))
             session.commit()
@@ -206,24 +246,47 @@ class Tracking(MagModel, table=True):
         return diff
 
     @classmethod
-    def track_collection_change(cls, action, target, instance):
-        from uber.models import Session
-        if sys.argv == ['']:
-            who = 'server admin'
-        else:
-            who = AdminAccount.acting_name() or (current_thread().name if current_thread().daemon else 'non-admin')
+    def track_collection_change(cls, action, target, instance, also_link=()):
+        """Record an add or remove on a many-to-many collection, such as the badges on an attendee account.
 
-        with Session() as session:
-            session.add(Tracking(
+        The row joins the session that owns the change, so it commits or rolls back with it. A failure here
+        is logged and skipped; tracking must never block the change it records.
+        """
+        session = object_session(target) or object_session(instance)
+        if session is None:
+            log.warning(f"Could not track {target.__class__.__name__} {target.id} collection change: "
+                        f"neither object is attached to a session")
+            return
+
+        try:
+            if sys.argv == ['']:
+                who = 'server admin'
+            else:
+                who = AdminAccount.acting_name() or (current_thread().name if current_thread().daemon else 'non-admin')
+                if who == 'non-admin' and c.ATTENDEE_ACCOUNTS_ENABLED:
+                    logged_in_account = session.current_attendee_account()
+                    if logged_in_account:
+                        who = f"{logged_in_account.email}"
+
+            target_email = getattr(target, 'email', '')
+            target_label = f'{repr(target)} ({target_email})' if target_email else repr(target)
+            entry = Tracking(
                 model=target.__class__.__name__,
                 fk_id=target.id,
-                which=repr(target),
+                which=target_label,
                 who=who,
                 supervisor=AdminAccount.supervisor_name() or '',
                 page=c.PAGE_PATH,
+                links=', '.join([f'{instance.__table__.name}({instance.id})', *also_link]),
                 action=action,
-                data=repr(instance),
-            ))
+                data=f'{repr(instance)} id={instance.id}; {target_label}',
+            )
+        except Exception:
+            log.error(f"Could not track {target.__class__.__name__} {target.id} collection change",
+                      exc_info=True)
+            return
+
+        session.add(entry)
 
     @classmethod
     def track_transfer_code(cls, session, code, instance=None):
@@ -315,7 +378,7 @@ class Tracking(MagModel, table=True):
 
 class TxnRequestTracking(MagModel, table=True):
     incr_id_seq: ClassVar = Sequence('txn_request_tracking_incr_id_seq')
-    incr_id: int = Field(sa_column=Column(Integer, incr_id_seq, server_default=incr_id_seq.next_value(), unique=True))
+    incr_id: int = Field(sa_column=Column(Integer, incr_id_seq, unique=True))
     fk_id: str | None = Field(sa_type=Uuid(as_uuid=False), nullable=True)
     workstation_num: int = 0
     terminal_id: str = ''
@@ -334,4 +397,4 @@ class TxnRequestTracking(MagModel, table=True):
                                self.internal_error)
 
 
-Tracking.UNTRACKED = [Tracking, Email, PageViewTracking, ReportTracking, TxnRequestTracking]
+Tracking.UNTRACKED = [Tracking, Email, AccessTracking, PageViewTracking, ReportTracking, TxnRequestTracking]

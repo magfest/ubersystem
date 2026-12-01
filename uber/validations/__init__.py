@@ -15,6 +15,9 @@ def is_placeholder_or_unassigned(form):
 def placeholder_unassigned_fields(form):
     field_list = Attendee.skip_placeholder_fields
 
+    if not isinstance(form.model, Attendee):
+        return []
+
     if form.is_admin and form.model.unassigned_group_reg:
         return ['first_name', 'last_name', 'email'] + field_list
 
@@ -63,6 +66,16 @@ def which_required_region(field_name, check_placeholder=False, check_lambda=lamb
             if country not in ['United States', 'Canada'] and not field.data:
                 raise StopValidation("Please enter a state, province, or region.")
     return region_validation
+
+
+def badge_num_has_badge(badge_num, session=None):
+    session = session or Session()
+    attendee = session.query(Attendee).join(Attendee.active_badge).filter(BadgeInfo.ident == badge_num).first()
+    if not attendee:
+        raise ValidationError(f'No attendee has badge number {badge_num}.')
+    if not attendee.has_badge:
+        raise ValidationError(f'{attendee.full_name}\'s badge is currently {attendee.badge_status_label}.')
+    return attendee
 
 
 address_required_validators = {

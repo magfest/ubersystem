@@ -1,0 +1,31 @@
+{% import 'macros.html' as macros with context %}
+{% import 'forms/macros.html' as form_macros with context %}
+{% set artist_alley_form = artist_alley_form or forms['artist_alley_form'] %}
+
+{# BLOCK NAMES in this form:
+    x_data
+    badge_num_name
+    tax_number_days
+
+Use these to add or rearrange fields. Remember to use {{ super() }} to print the original fields as-is.
+#}
+
+<div x-data="{ {% block x_data %}{% endblock %} }">
+
+<div class="row g-3 mb-3">
+{% block badge_num_name %}
+<div class="col-sm">{{ form_macros.input(artist_alley_form.badge_num) }}</div>
+<div class="col-sm">{{ form_macros.input(artist_alley_form.artist_name) }}</div>
+{% endblock %}
+</div>
+
+<div class="row g-3 mb-3">
+{% block tax_number_days %}
+<div class="col-sm">{{ form_macros.input(artist_alley_form.tax_number) }}</div>
+</div>
+<div class="row g-3 mb-3">
+    <div class="col-sm">{{ form_macros.input(artist_alley_form.days) }}</div>
+{% endblock %}
+</div>
+
+</div>

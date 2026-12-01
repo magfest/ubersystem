@@ -4,7 +4,9 @@
 {% if c.ADMIN_ACCESS_SET %}
 <div class="card-body">
   <div class="row g-sm-2 row-cols-auto">
+    {% if c.CURRENT_ADMIN.can_create_badges %}
     <div class="col"><a href="#attendee_form?id=None" class="btn btn-primary">Add new attendee</a></div>
+    {% endif %}
     {% if c.HAS_SHIFTS_ADMIN_ACCESS %}
     <div class="col"><a class="btn btn-info" href="../shifts_admin/staffers?department_id=All">View volunteers in your department(s)</a></div>
     {% endif %}

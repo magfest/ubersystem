@@ -1,6 +1,37 @@
 {% extends "base.html" %}{% set admin_area=True %}
 {% set title_text = "Artist Marketplace Admin" %}
+{% import 'forms/macros.html' as form_macros with context %}
 {% block content %}
+<div
+    id="artist-alley-info"
+    class="modal fade"
+    tabindex="-1"
+    role="dialog"
+    aria-labelledby="artist-alley-info-title"
+    style="display: none">
+    <div class="modal-dialog" role="document">
+    <div class="modal-content">
+        <div class="modal-header">
+        <button type="button" class="btn-close visually-hidden" data-bs-dismiss="modal" aria-label="Close"></button>
+        <h4 class="modal-title" id="artist-alley-info-title">
+            Add/Update Artist Alley Info
+        </h4>
+        </div>
+        <form novalidate method="post" action="artist_alley_form" id="artist-alley-info-form" role="form">
+        <div class="modal-body">
+            {{ form_macros.form_validation('artist-alley-info-form', 'validate_artist_alley_info') }}
+            {{ csrf_token() }}
+            {% include 'marketplace_admin/artist_alley_form.html' with context %}
+        </div>
+        <div class="modal-footer">
+            <button type="submit" class="btn btn-success">Add/Update Artist Info</button>
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        </div>
+        </form>
+    </div>
+    </div>
+</div>
+
 <nav aria-label="breadcrumb">
   <ol class="breadcrumb">
     <li class="breadcrumb-item"><a href="../accounts/homepage">Home</a></li>
@@ -20,7 +51,12 @@
       </div>
     </div>
     <div class="row mb-3 justify-content-between">
-      <div class="col col-auto"><a class="btn btn-outline-secondary" href="form?new_app=True">Add an application</a></div>
+      <div class="col col-auto">
+        <a class="btn btn-secondary" href="form?new_app=True">Add an application</a>
+        <button type="button" class="btn btn-success" data-bs-toggle="modal" data-bs-target="#artist-alley-info">
+          Add/Update Artist Alley Artist
+        </button>
+      </div>
       <div class="col col-auto">
         <form method="post" action="set_status" id="set-status-form">
           {{ csrf_token() }}

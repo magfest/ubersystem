@@ -12,7 +12,9 @@ never commit - the calling route handler / API method / background task owns the
 transaction.
 """
 
+from contextlib import contextmanager
 from datetime import date, timedelta
+from functools import wraps
 
 from uber.config import c
 from uber.hotel.perms import record_partition_audit
@@ -147,6 +149,57 @@ def _held_nights(ra):
     return ra.inventory_id, ra.partition_id, nights
 
 
+@contextmanager
+def hotel_sourced_changes(session):
+    """Room changes written inside come from the hotel's own file, so they
+    do not mark the room as changed since export. Flushes on the way in
+    and out, so only those writes are covered."""
+    session.flush()
+    session.info['hotel_sourced'] = session.info.get('hotel_sourced', 0) + 1
+    try:
+        yield
+        session.flush()
+    finally:
+        session.info['hotel_sourced'] -= 1
+
+
+def hotel_sourced(func):
+    """Run func(session, ...) inside hotel_sourced_changes."""
+    @wraps(func)
+    def wrapped(session, *args, **kwargs):
+        with hotel_sourced_changes(session):
+            return func(session, *args, **kwargs)
+    return wrapped
+
+
+def queue_confirmation_updated_email(session, ra, previous):
+    """Tell the booker the hotel replaced `previous` with a new confirmation
+    number. A first number is left to the email sweep
+    (hotel_lottery_confirmation_uploaded)."""
+    from uber.email import EmailService
+    from uber.models.hotel import room_email_exists
+
+    number = ra.hotel_confirmation_number or ''
+    if not previous or not number or number == previous or not ra.attendee:
+        return
+    if not (ra.is_live and ra.is_released and not ra.cancellation_confirmation_number):
+        return
+    # One email per booker and number. An unsent copy on any room of the
+    # booking re-renders with the latest number when it sends.
+    room_ids = [ra.id] + [room.id for room in ra.confirmation_siblings() if room.is_live]
+    if not room_email_exists(session, 'hotel_lottery_confirmation_updated', room_ids, unsent_only=True):
+        EmailService.queue_email(session, 'hotel_lottery_confirmation_updated', ra)
+
+
+def queue_new_leader_email(session, ra):
+    """Tell a new room leader to put their own card down. A room that needs
+    no card sends nothing."""
+    from uber.email import EmailService
+
+    if ra.is_live and ra.is_released and any(room.needs_card for room in [ra, *ra.child_assignments]):
+        EmailService.queue_email(session, 'hotel_room_leader_changed', ra, replace_unsent=True)
+
+
 def check_partition_capacity(session, ra, held=None):
     """Raise RoomAssignmentError when a live partitioned row would put a
     night of its stay over the partition's allocation of its block.
@@ -173,6 +226,51 @@ def check_partition_capacity(session, ra, held=None):
                 f"{night:%a %b %-d} ({assigned} of {capacity} booked).")
 
 
+def partition_overages(session, edited):
+    """Capacity problems after a batch of flushed edits, as a list of
+    messages. `edited` is (ra, held) pairs, `held` being _held_nights(ra)
+    from before the batch. The batch is judged as a whole, so rooms can
+    swap partitions; nights a row already held are not rechecked.
+    Unpartitioned pools are limited too."""
+    from uber.hotel.queries import capacity_for
+    from uber.models.hotel import HotelRoomInventory, InventoryPartition
+
+    gained = {}
+    for ra, held in edited:
+        inventory_id, partition_id, nights = _held_nights(ra)
+        if inventory_id:
+            if held[:2] == (inventory_id, partition_id):
+                nights = nights - held[2]
+            gained.setdefault((inventory_id, partition_id), set()).update(nights)
+
+    problems = []
+    for (inventory_id, partition_id), nights in gained.items():
+        inv = session.query(HotelRoomInventory).get(inventory_id)
+        partition = session.query(InventoryPartition).get(partition_id) if partition_id else None
+        over = [(night, assigned, capacity) for night in sorted(nights)
+                for capacity, assigned, _ in [capacity_for(session, inv, night, partition_id)]
+                if assigned > capacity]
+        if over:
+            worst = max(over, key=lambda o: o[1] - o[2])
+            who = partition.name if partition else 'The unpartitioned pool'
+            problems.append(
+                f"{who} is over its {inv.name or 'room'} allocation on "
+                f"{', '.join(f'{night:%a %b %-d}' for night, _, _ in over)} "
+                f"(up to {worst[1]} of {worst[2]} booked).")
+    return problems
+
+
+def require_room_badge(attendee):
+    """Raise RoomAssignmentError if this badge cannot hold a hotel room.
+
+    The message leaves out the badge status: partition owners see it, and On
+    Hold would reveal a watchlist match.
+    """
+    if not attendee.can_hold_hotel_room:
+        raise RoomAssignmentError(
+            f'{attendee.full_name} does not have a badge that can be given a hotel room.')
+
+
 def create_room_assignment(session, *, attendee_id, inventory_id,
                            partition_id=None, lottery_application_id=None,
                            assignment_reason=None, status=None,
@@ -183,7 +281,8 @@ def create_room_assignment(session, *, attendee_id, inventory_id,
                            audit_description=None, allow_room_number=True):
     """Create one RoomAssignment (added and flushed, NOT committed).
 
-    Validates that the attendee and inventory exist, parses the date
+    Validates that the attendee and inventory exist and that the badge
+    can hold a room, parses the date
     parameters (ISO strings or date instances; bad input raises
     RoomAssignmentError), and - whenever partition_id is set (or
     enforce_partition_block is passed as True) - requires an
@@ -204,8 +303,10 @@ def create_room_assignment(session, *, attendee_id, inventory_id,
 
     if not attendee_id or not inventory_id:
         raise RoomAssignmentError('Attendee and inventory are required.')
-    if not session.query(Attendee).get(attendee_id):
+    attendee = session.query(Attendee).get(attendee_id)
+    if not attendee:
         raise RoomAssignmentError('Attendee not found.')
+    require_room_badge(attendee)
     if not session.query(HotelRoomInventory).get(inventory_id):
         raise RoomAssignmentError('Inventory not found.')
 
@@ -277,7 +378,7 @@ def notify_guest_of_room_change(session, ra):
 
 def apply_room_assignment_edits(session, ra, params, *, audit_prefix, fail,
                                 allowed_inventory_ids=None,
-                                allow_room_number=True):
+                                allow_room_number=True, check_capacity=True):
     """Shared save path for the RoomAssignment edit surfaces (the
     application form's per-room modal, the standalone edit page, the
     assign-room page's edit mode, and the partition dashboard modal).
@@ -285,7 +386,8 @@ def apply_room_assignment_edits(session, ra, params, *, audit_prefix, fail,
     Only touches fields actually present in `params`, so each surface
     keeps its own field set: the modal posts inventory / partition /
     billing / dates; the standalone page additionally posts status,
-    deposit cutoff, confirmation numbers, and special requests.
+    deposit cutoff, confirmation numbers, and special requests; the staff
+    room grid also posts assignment_reason.
 
     `fail(message)` is called on invalid input and must raise (callers
     redirect back to their own page with the message).
@@ -298,6 +400,9 @@ def apply_room_assignment_edits(session, ra, params, *, audit_prefix, fail,
     physical_room_id. Both, because linking a physical room re-stamps
     room_number via a presave, so dropping only the text field would
     still let the caller set the number indirectly.
+
+    `check_capacity=False` skips the partition capacity check, for batch
+    callers that judge the whole batch with partition_overages instead.
 
     Returns the user-facing result message; flushes (never commits - the
     caller owns the transaction) and writes one partition audit row
@@ -326,6 +431,16 @@ def apply_room_assignment_edits(session, ra, params, *, audit_prefix, fail,
             fail(e.message)
         if new_payment_type != ra.payment_type:
             changes.append('billing'); ra.payment_type = new_payment_type
+
+    if 'assignment_reason' in params:
+        try:
+            new_reason = int(params.get('assignment_reason'))
+        except (TypeError, ValueError):
+            new_reason = None
+        if new_reason not in dict(c.HOTEL_ASSIGNMENT_REASON_OPTS):
+            fail('Invalid room source.')
+        if new_reason != ra.assignment_reason:
+            changes.append('source'); ra.assignment_reason = new_reason
 
     # Collected first, then validated as a set, because a surface may post
     # only one of the two stay dates and the pair has to be checked against
@@ -390,7 +505,8 @@ def apply_room_assignment_edits(session, ra, params, *, audit_prefix, fail,
                             ('cancellation_confirmation_number', True),
                             ('room_number', True),
                             ('special_requests', False),
-                            ('admin_notes', False)):
+                            ('admin_notes', False),
+                            ('occupant_message', False)):
         if field not in params:
             continue
         if field == 'room_number' and not allow_room_number:
@@ -401,7 +517,7 @@ def apply_room_assignment_edits(session, ra, params, *, audit_prefix, fail,
             # NOT NULL string columns clear to '' rather than None.
             setattr(ra, field, raw or (None if nullable else ''))
 
-    if changes:
+    if changes and check_capacity:
         try:
             check_partition_capacity(session, ra, held)
         except RoomAssignmentError as e:
@@ -471,6 +587,21 @@ def set_occupant_stay_dates(session, ra, dates):
     return len(changed)
 
 
+def materialize_implied_occupants(session):
+    """Give every room without an occupant list its implied occupants (the
+    booker and their lottery group). Returns how many rooms were filled in."""
+    from uber.models import RoomAssignment
+
+    filled = 0
+    for ra in session.query(RoomAssignment).filter(~RoomAssignment.occupants.any()):
+        implied = ra.implied_occupants
+        if implied:
+            ra.occupants.extend(implied)
+            filled += 1
+    session.flush()
+    return filled
+
+
 def add_room_occupant(session, ra, attendee_id, *, audit_prefix=''):
     """Add a roommate. Returns the added Attendee."""
     from uber.models import Attendee
@@ -481,6 +612,7 @@ def add_room_occupant(session, ra, attendee_id, *, audit_prefix=''):
     current = ra.effective_occupants
     if attendee in current:
         raise RoomAssignmentError(f'{attendee.full_name} is already in this room.')
+    require_room_badge(attendee)
     cap = ra.inventory.capacity if ra.inventory else 0
     invites = _pending_invite_count(session, ra)
     if cap and len(current) + invites >= cap:
@@ -511,6 +643,38 @@ def remove_room_occupant(session, ra, attendee_id, *, audit_prefix=''):
     _audit_roommate_change(session, ra, audit_prefix, "removed roommate", attendee.id)
     session.flush()
     return attendee
+
+
+def set_room_leader(session, ra, attendee_id, *, audit_prefix='', extend_deadline=False):
+    """Hand the booker (room leader) role to another occupant; the old
+    leader stays in the room. Connector children follow. Any card on file
+    is the outgoing leader's, so it comes off and a SECURED room drops back
+    to ASSIGNED. Past the card deadline this is refused unless
+    `extend_deadline` (admins), which pushes the deadline out instead.
+    Returns (new leader, whether a card was removed)."""
+    target = next((o for o in ra.occupants if o.id == attendee_id), None)
+    if not target:
+        raise RoomAssignmentError('The room leader must be one of the roommates.')
+    if target.id == ra.attendee_id:
+        raise RoomAssignmentError(f'{target.full_name} is already the room leader.')
+    require_room_badge(target)
+    if ra.leader_change_blocked:
+        if not extend_deadline:
+            raise RoomAssignmentError(
+                'The room leader cannot be changed after the credit card deadline for this room.')
+        ra.extend_passed_card_deadlines()
+
+    card_removed = False
+    for room in [ra] + list(ra.child_assignments):
+        card_removed = room.clear_card() or card_removed
+        # The relationship too, or ensure_booker_is_occupant keeps seeing the old leader.
+        room.attendee = target
+        room.attendee_id = target.id
+        session.add(room)
+    _audit_roommate_change(session, ra, audit_prefix, "changed room leader", target.id)
+    queue_new_leader_email(session, ra)
+    session.flush()
+    return target, card_removed
 
 
 def cancel_room_occupant_invite(session, ra, invite_id, *, audit_prefix=''):

@@ -29,7 +29,7 @@ from uber.utils import add_opt, get_age_from_birthday, get_age_conf_from_birthda
 log = logging.getLogger(__name__)
 
 
-__all__ = ['Attendee', 'AttendeeAccount', 'BadgeInfo', 'BadgePickupGroup', 'FoodRestrictions']
+__all__ = ['Attendee', 'AttendeeAccount', 'BadgeInfo', 'BadgePickupGroup', 'BadgeWaitlistSignup', 'FoodRestrictions']
 
 
 RE_NONDIGIT = re.compile(r'\D+')
@@ -147,6 +147,177 @@ name_suffixes = [
 normalized_name_suffixes = [re.sub(r'[,\.]', '', s.lower()) for s in name_suffixes]
 
 
+class BadgeWaitlistSignup(MagModel, table=True):
+    attendee_id: str | None = Field(sa_type=Uuid(as_uuid=False), foreign_key='attendee.id', nullable=True, index=True)
+    attendee: 'Attendee' = Relationship(
+        back_populates="waitlist_signup",
+        sa_relationship_kwargs={'foreign_keys': 'BadgeWaitlistSignup.attendee_id', 'lazy': 'joined', 'single_parent': True})
+    attendee_account_id: str | None = Field(sa_type=Uuid(as_uuid=False), foreign_key='attendee_account.id', nullable=True, index=True)
+    attendee_account: 'AttendeeAccount' = Relationship(back_populates="waitlist_signups")
+    refund_badge_id: str | None = Field(sa_type=Uuid(as_uuid=False), foreign_key='attendee.id', nullable=True, index=True)
+    refund_badge: 'Attendee' = Relationship(
+        back_populates="waitlist_refund",
+        sa_relationship_kwargs={'foreign_keys': 'BadgeWaitlistSignup.refund_badge_id', 'lazy': 'joined', 'single_parent': True})
+
+    signup_time: datetime = Field(sa_type=DateTime(timezone=True), default_factory=lambda: datetime.now(UTC))
+    offered_badge: datetime | None = Field(sa_type=DateTime(timezone=True), nullable=True, default=None, index=True)
+    waitlist_type: int = Field(sa_column=Column(Choice(c.BADGE_OPTS)), default=c.ATTENDEE_BADGE)
+    waitlist_position: int = Field(default=0, index=True)
+    status: int = Field(sa_column=Column(Choice(c.WAITLIST_STATUS_OPTS), index=True), default=c.PENDING)
+    signup_order: int = 1
+    first_name: str = ''
+    last_name: str = ''
+    legal_name: str = ''
+    email: str = ''
+    birthdate: date | None = None
+    offer_without_adult: bool = False
+
+    email_model_name: ClassVar = 'signup'
+
+    def __repr__(self):
+        return f"<BadgeWaitlistSignup id='{self.id}' full_name='{self.full_name}'>"
+
+    @presave_adjustment
+    def cant_offer_without_adult(self):
+        if self.birthdate and self.age_now_or_at_con < c.ACCOMPANYING_ADULT_AGE:
+            self.offer_without_adult = False
+
+    @property
+    def age_group_conf(self):
+        return get_age_conf_from_birthday(self.birthdate, c.NOW_OR_AT_CON)
+
+    @property
+    def age_now_or_at_con(self):
+        if not self.birthdate:
+            return None
+
+        return get_age_from_birthday(self.birthdate, c.NOW_OR_AT_CON)
+    
+    @hybrid_property
+    def full_name(self):
+        return f'{self.first_name} {self.last_name}'
+
+    @full_name.expression
+    def full_name(cls):
+        return case(
+            (or_(cls.first_name == None, cls.first_name == ''), 'zzz'),  # noqa: E711
+            else_=func.lower(cls.first_name + ' ' + cls.last_name))
+
+    @hybrid_property
+    def normalized_email(self):
+        return normalize_email_legacy(self.email)
+
+    @normalized_email.expression
+    def normalized_email(cls):
+        return func.replace(func.lower(func.trim(cls.email)), '.', '')
+
+    @property
+    def estimated_badge_cost(self):
+        attendee = Attendee(badge_type=self.waitlist_type, birthdate=self.birthdate)
+        badge_cost = attendee.new_badge_cost
+
+        if attendee.age_discount < 1:
+            badge_cost = badge_cost - int(attendee.age_discount * badge_cost)
+        elif attendee.age_discount >= 999:
+            badge_cost = None  # Free badge
+        
+        return badge_cost
+
+    @classmethod
+    def current_positions(cls, session, signups):
+        """Map each waiting signup's id to its place in line among signups still waiting in its badge type.
+
+        Signups that were offered a badge, cancelled, or never given a queue number are left out.
+        """
+        waiting_signup_ids = []
+        waiting_badge_types = set()
+        for signup in signups:
+            has_queue_number = bool(signup.waitlist_position)
+            still_waiting = signup.offered_badge is None and signup.status == c.PENDING
+            if has_queue_number and still_waiting:
+                waiting_signup_ids.append(signup.id)
+                waiting_badge_types.add(signup.waitlist_type)
+
+        if not waiting_signup_ids:
+            return {}
+
+        # Number every waiting signup 1, 2, 3... etc... in queue order, restarting for each badge type.
+        place_in_line = func.row_number().over(
+            partition_by=cls.waitlist_type,
+            order_by=cls.waitlist_position,
+        ).label('place_in_line')
+
+        everyone_waiting = session.query(cls.id, place_in_line).filter(
+            cls.waitlist_type.in_(waiting_badge_types),
+            cls.waitlist_position != 0,
+            cls.offered_badge == None,  # noqa: E711
+            cls.status == c.PENDING,
+        ).subquery()
+
+        # The numbering has to cover everyone waiting so the requested signups are picked out afterward.
+        requested_rows = session.query(everyone_waiting.c.id, everyone_waiting.c.place_in_line).filter(
+            everyone_waiting.c.id.in_(waiting_signup_ids))
+
+        positions = {}
+        for signup_id, position in requested_rows:
+            positions[signup_id] = position
+        return positions
+
+    @property
+    def current_waitlist_position(self):
+        if self.session is not None:
+            positions = BadgeWaitlistSignup.current_positions(self.session, [self])
+            return positions.get(self.id)
+
+        from uber.models import Session
+        with Session() as session:
+            positions = BadgeWaitlistSignup.current_positions(session, [self])
+            return positions.get(self.id)
+
+    def waitlist_position_trunc(self, position=None):
+        # If a position is not passed, we fall back to our own current_waitlist_position
+        # This may involve extra roundtrips to the DB
+        position = position or self.current_waitlist_position or 0
+
+        if c.WAITLIST_MAX_POSITION and position > c.WAITLIST_MAX_POSITION:
+            return f'{c.WAITLIST_MAX_POSITION}+'
+        return position
+
+    @property
+    def badge_offer_expiry_time(self):
+        hours_time = self.offered_badge + timedelta(hours=c.WAITLIST_OFFER_HOURS)
+        return hours_time.astimezone(c.EVENT_TIMEZONE).replace(hour=23, minute=59, second=59, microsecond=59)
+
+    @property
+    def cannot_purchase_reason(self):
+        if self.attendee and self.attendee.badge_status != c.PENDING_STATUS:
+            return "This badge has already been purchased!"
+        if not self.offered_badge:
+            return "This badge is not available to purchase from the waitlist yet."
+        if self.status == c.EXPIRED:
+            return "The offer for this badge is expired and you can no longer purchase it."
+        if self.status in [c.CANCELLED, c.REMOVED]:
+            return "This waitlist signup was cancelled."
+        return ""
+
+    @classmethod
+    def signups_need_accompanying_adult(cls, signups):
+        has_child = False
+
+        for signup in signups:
+            age = signup.age_now_or_at_con
+            if age is None:
+                # No birthdate, or one that did not parse; it cannot count as a child or an adult.
+                continue
+
+            if age < c.ACCOMPANYING_ADULT_AGE:
+                has_child = True
+            if age >= 18:
+                return False
+
+        return has_child
+
+
 class BadgeInfo(MagModel, table=True):
     """
     Attendee: joined
@@ -239,6 +410,10 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         'BadgeInfo.active == True)',
         lazy='joined',
         overlaps="allocated_badges,attendee"))
+    waitlist_signup: 'BadgeWaitlistSignup' = Relationship(back_populates="attendee",
+                                                          sa_relationship_kwargs={'foreign_keys': 'BadgeWaitlistSignup.attendee_id'})
+    waitlist_refund: 'BadgeWaitlistSignup' = Relationship(back_populates="refund_badge",
+                                                         sa_relationship_kwargs={'foreign_keys': 'BadgeWaitlistSignup.refund_badge_id'})
 
     # NOTE: The cascade relationships for promo_code do NOT include
     # "save-update". During the preregistration workflow, before an Attendee
@@ -303,7 +478,7 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     got_merch: bool = False
     got_staff_merch: bool = False
     got_swadge: bool = False
-    can_transfer: bool = False
+    transferable: int = Field(sa_column=Column(Choice(c.BADGE_TRANSFER_OPTS)), default=c.DEFAULT_TRANSFER)
     imported_staff: bool = False
 
     reg_station: int | None
@@ -318,6 +493,13 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     extra_donation: int = 0
 
     badge_printed_name: str = ''
+
+    needs_volunteer_doc: bool = False
+    volunteer_onboarding_doc: 'SignedDocument' = Relationship(sa_relationship=relationship(
+            'SignedDocument',
+            primaryjoin='and_(SignedDocument.fk_id == foreign(Attendee.id),'
+            'SignedDocument.model == "Attendee", SignedDocument.ident == "volunteer_onboarding")',
+            overlaps="active_receipt"))
 
     active_receipt: 'ModelReceipt' = Relationship(sa_relationship=relationship(
         'ModelReceipt',
@@ -458,6 +640,8 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     
     marketplace_application: 'ArtistMarketplaceApplication' = Relationship(
         back_populates="attendee", sa_relationship_kwargs={'cascade': 'all,delete-orphan', 'passive_deletes': True})
+    artist_alley_info: 'ArtistAlleyInfo' = Relationship(
+            back_populates="attendee", sa_relationship_kwargs={'cascade': 'all,delete-orphan', 'passive_deletes': True})
     
     escalation_tickets: list['EscalationTicket'] = Relationship(
         back_populates="attendees", sa_relationship_kwargs={'lazy': 'select', 'secondary': "attendee_escalation_ticket"})
@@ -666,7 +850,7 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         if self.badge_status == c.NEW_STATUS and self.banned:
             self.badge_status = c.WATCHED_STATUS
             EmailService.queue_email(self.session, 'watchlist_match_admin', to=[c.REGDESK_EMAIL, c.SECURITY_EMAIL],
-                                     data={'attendee': self})
+                                     data={'full_name': self.full_name, 'attendee_id': self.id})
 
         elif self.badge_status == c.NEW_STATUS and not self.placeholder and self.first_name and (
                     self.paid in [c.HAS_PAID, c.NEED_NOT_PAY, c.REFUNDED]
@@ -1322,12 +1506,12 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
 
     @hybrid_property
     def has_badge(self):
-        return self.has_or_will_have_badge and self.badge_status != c.DEFERRED_STATUS
+        return self.has_or_will_have_badge and self.badge_status not in [c.WAITLIST_REFUND_STATUS, c.DEFERRED_STATUS]
 
     @has_badge.expression
     def has_badge(cls):
         return and_(cls.has_or_will_have_badge,
-                    not_(cls.badge_status == c.DEFERRED_STATUS))
+                    not_(cls.badge_status.in_([c.WAITLIST_REFUND_STATUS, c.DEFERRED_STATUS])))
 
     @property
     def volunteering_badge_or_ribbon(self):
@@ -1380,6 +1564,10 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         return "MUST TALK TO MANAGER before picking up badge{}".format(regdesk_info_append)
 
     @property
+    def locked_by_waitlist(self):
+        return self.badge_status == c.WAITLIST_REFUND_STATUS and self.waitlist_refund
+
+    @property
     def cannot_check_in_reason(self):
         """
         Returns None if we are ready for checkin, otherwise a short error
@@ -1391,7 +1579,10 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
                 return self.watchlist_warning
             return self.regdesk_info or "Badge status is {}".format(self.badge_status_label)
 
-        if self.badge_status not in [c.COMPLETED_STATUS, c.NEW_STATUS]:
+        if self.locked_by_waitlist:
+            return "Badge is pending an offer to someone on the waitlist"
+
+        if self.badge_status not in [c.COMPLETED_STATUS, c.NEW_STATUS, c.WAITLIST_REFUND_STATUS]:
             return "Badge status is {}".format(self.badge_status_label)
 
         if self.group and self.paid == c.PAID_BY_GROUP and self.group.is_dealer \
@@ -1439,11 +1630,11 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
                 reason = f"You cannot cancel the last adult badge on an account with an attendee under {c.ACCOMPANYING_ADULT_AGE}."
 
         if not reason:
-            if self.paid == c.NEED_NOT_PAY and not self.promo_code:
+            if self.paid == c.NEED_NOT_PAY and not self.promo_code and self.age_group_conf['discount'] < 999:
                 reason = "You cannot abandon a comped badge."
             elif self.is_group_leader and self.group.is_valid:
                 reason = f"As a leader of a group, you cannot {'abandon' if not self.group.cost else 'refund'} your badge."
-            elif self.amount_paid:
+            elif self.amount_paid or self.amount_pending:
                 reason = self.cannot_self_service_refund_reason
                 if reason and ("Refunds will open" in reason or "Refunds are no longer" in reason):
                     return reason
@@ -1474,13 +1665,13 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     def cannot_self_service_refund_reason(self):
         from uber.custom_tags import datetime_local_filter
 
-        if not c.REFUND_CUTOFF:
+        if not c.REFUND_CUTOFF and not c.BADGE_WAITLIST_OPEN:
             return "We do not offer refunds."
         if self.has_at_con_payments:
             return "We cannot automatically refund at-the-door payments."
-        if c.AFTER_REFUND_CUTOFF:
+        if c.AFTER_REFUND_CUTOFF and not c.BADGE_WAITLIST_OPEN:
             return "Refunds are no longer available."
-        if c.BEFORE_REFUND_START:
+        if c.BEFORE_REFUND_START and not c.BADGE_WAITLIST_OPEN:
             return f"Refunds will open at {datetime_local_filter(c.REFUND_START)}."
         if not self.active_receipt:
             return "We cannot automatically refund your payments."
@@ -1686,16 +1877,13 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     @property
     def is_inherently_transferable(self):
         return self.badge_status == c.COMPLETED_STATUS \
+            and not self.cannot_transfer_reason \
             and not self.checked_in \
             and (self.paid in [c.HAS_PAID, c.PAID_BY_GROUP] or self.in_promo_code_group) \
-            and self.badge_type in c.TRANSFERABLE_BADGE_TYPES \
             and not self.overridden_price \
-            and not self.admin_account \
-            and not self.dept_memberships_with_inherent_role \
             and (not self.art_show_application or not self.art_show_application.is_valid) \
+            and (not self.marketplace_application or not self.marketplace_application.is_valid) \
             and (not self.art_agent_apps or not any(app.is_valid for app in self.art_agent_apps)) \
-            and (not self.lottery_application or self.lottery_application.status not in self.dq_lottery_statuses) \
-            and not self.room_assignments
 
     @property
     def transferable_actions(self):
@@ -1708,19 +1896,24 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
             can_do.append("cancel or leave your hotel room")
         if self.art_show_application and self.art_show_application.is_valid:
             can_do.append(f"contact {email_only(c.ART_SHOW_EMAIL)} to cancel your art show application")
+        if self.marketplace_application and self.marketplace_application.is_valid:
+            can_do.append("cancel your artist marketplace application")
         if self.art_agent_apps and any(app.is_valid for app in self.art_agent_apps):
             can_do.append("ask the artist you're agenting for to {} first.".format(
-                "assign a new agent" if c.ONE_AGENT_PER_APP else "unassign you as an agent."
+                "assign a new agent" if c.ONE_AGENT_PER_APP else "unassign you as an agent"
             ))
+        if self.badge_status == c.WAITLIST_REFUND_STATUS:
+            can_do.append("cancel your refund request")
 
         return can_do
 
     @property
     def is_transferable(self):
-        return self.is_inherently_transferable or self.can_transfer
+        return self.transferable != c.CANNOT_TRANSFER and (self.is_inherently_transferable or self.transferable == c.CAN_TRANSFER)
 
     @property
     def cannot_transfer_reason(self):
+        # Admins cannot override transferability if the attendee matches any of these conditions
         reasons = []
         if self.admin_account:
             reasons.append("they have an admin account")
@@ -1734,12 +1927,22 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
             reasons.append(f"they have a {self.lottery_application.status_label.lower()} hotel lottery application")
         if self.room_assignments:
             reasons.append("they have a hotel room assignment")
+        if self.waitlist_signup:
+            reasons.append("their badge was bought from the badge waitlist")
         return reasons
+
+    @property
+    def cannot_reassign_reason(self):
+        # Permission boundary: a badge's admin account stays with the login that holds it.
+        if self.admin_account and self.managers:
+            return "This badge has an admin account, so it cannot be reassigned. Contact DevOps to move it."
+        return ""
 
     @presave_adjustment
     def force_no_transfer(self):
-        if self.admin_account or self.badge_type not in c.TRANSFERABLE_BADGE_TYPES or self.dept_memberships_with_inherent_role:
-            self.can_transfer = False
+        if self.admin_account or self.badge_type not in c.TRANSFERABLE_BADGE_TYPES or \
+                self.dept_memberships_with_inherent_role or self.waitlist_signup:
+            self.transferable = c.CANNOT_TRANSFER
 
     # TODO: delete this after Super MAGFest 2018
     @property
@@ -1972,6 +2175,63 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         return [ticket for ticket in self.escalation_tickets if ticket.resolved == None]
 
     @property
+    def signnow_config(self):
+        return {
+            'template_id': c.SIGNNOW_VOLUNTEER_TEMPLATE_ID,
+            'folder_id': c.SIGNNOW_VOLUNTEER_FOLDER_ID,
+            'doc_title': f"MFF {c.EVENT_YEAR} Volunteer Agreement - {self.full_name}",
+            'redirect_link': f'/preregistration/confirm?id={self.id}'
+        }
+
+    @property
+    def signnow_email_invite(self):
+        from uber.custom_tags import email_only
+
+        return {
+            "to": [
+                {"email": self.email, "printed_name": f"{self.first_name} {self.last_name}",
+                 "role": "Gopher", "order": 1}
+            ],
+            "from": email_only(c.VOLUNTEER_EMAIL),
+            "cc": [],
+            "subject": f"ACTION REQUIRED: {c.EVENT_NAME} Volunteer Agreement",
+            "message": (f"Please click the button below to review and sign the {c.EVENT_NAME} volunteer agreement. "
+                        "You MUST sign this in order to work as a volunteer."),
+            "redirect_uri": (c.REDIRECT_URL_BASE or c.URL_BASE) + self.signnow_config['redirect_link']
+        }
+
+    @property
+    def signnow_texts_list(self):
+        """
+        Returns a list of JSON representing uneditable texts fields to use for this group's document in SignNow.
+        """
+        page_number = 4
+        textFont = 'Arial'
+        textLineHeight = 12
+        textSize = 10
+
+        texts_config = [(self.badge_num, 122, 570), (self.id, 200, 748)]
+
+        texts = []
+
+        for field, x, y in texts_config:
+            texts.append({
+                "page_number": page_number,
+                "data":        field,
+                "x":           x,
+                "y":           y,
+                "font":        textFont,
+                "line_height": textLineHeight,
+                "size":        6 if field == self.id else textSize,
+            })
+
+        return texts
+
+    @property
+    def signnow_document_signed(self):
+        return bool(self.volunteer_onboarding_doc and self.volunteer_onboarding_doc.signed)
+
+    @property
     def multiply_assigned(self):
         return len(self.dept_memberships) > 1
 
@@ -2147,7 +2407,8 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
                 # rows in the dept_membership_dept_role table are deleted.
                 self.dept_memberships.remove(membership)
         from uber.models.department import Department
-        self._set_relation_ids('assigned_depts', Department, list(values))
+        if set(value) != set(self.assigned_depts_ids):
+            self._set_relation_ids('assigned_depts', Department, list(values))
 
     @property
     def requestable_public_depts(self):
@@ -2451,6 +2712,8 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     def hotel_lottery_ineligible_reason(self):
         if not self.is_valid:
             return "This badge is invalid and cannot enter the hotel lottery."
+        elif self.badge_status == c.WAITLIST_REFUND_STATUS:
+            return "Please cancel you refund request to enter the hotel lottery."
         elif self.badge_status in [c.REFUNDED_STATUS, c.NOT_ATTENDING, c.DEFERRED_STATUS]:
             return f'You cannot enter the hotel lottery with a badge status of "{self.badge_status_label}".'
         else:
@@ -2458,23 +2721,28 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
 
 
     @hybrid_property
+    def can_hold_hotel_room(self):
+        """Whether this badge can be put in a hotel room. Placeholder badges
+        can: staff assign rooms to guests and panelists before they register."""
+        return (self.is_valid and not self.is_unassigned
+                and self.badge_status not in [c.WAITLIST_REFUND_STATUS, c.NOT_ATTENDING,
+                                              c.DEFERRED_STATUS, c.WATCHED_STATUS])
+
+    @can_hold_hotel_room.expression
+    def can_hold_hotel_room(cls):
+        # Must match the Python property above: the room pickers and the solver
+        # pool query through this expression.
+        return and_(cls.is_valid == True, cls.is_unassigned == False,  # noqa: E712
+                    not_(cls.badge_status.in_([c.WAITLIST_REFUND_STATUS, c.NOT_ATTENDING,
+                                               c.DEFERRED_STATUS, c.WATCHED_STATUS])))
+
+    @hybrid_property
     def hotel_lottery_eligible(self):
-        return (self.is_valid and not self.placeholder and not self.is_unassigned
-                and self.badge_status not in [c.REFUNDED_STATUS,
-                                              c.NOT_ATTENDING,
-                                              c.DEFERRED_STATUS,
-                                              c.WATCHED_STATUS])
-                                                           
+        return self.can_hold_hotel_room and not self.placeholder
 
     @hotel_lottery_eligible.expression
     def hotel_lottery_eligible(cls):
-        # Must exclude the same statuses as the Python property above -
-        # the solver pool and exports query through this expression, and a
-        # mismatch lets an attendee win a room the property says they
-        # can't hold.
-        return and_(cls.is_valid == True, cls.is_unassigned == False, cls.placeholder == False,
-                    not_(cls.badge_status.in_([c.REFUNDED_STATUS, c.NOT_ATTENDING,
-                                               c.DEFERRED_STATUS, c.WATCHED_STATUS])))
+        return and_(cls.can_hold_hotel_room, cls.placeholder == False)  # noqa: E712
 
     @property
     def staff_hotel_lottery_eligible(self):
@@ -2740,6 +3008,10 @@ class AttendeeAccount(MagModel, table=True):
     email: str = ''
     sso_id: str = ''
     hashed: str = Field(default='', private=True)
+    imported: bool = False
+    unused_years: int = 0
+    last_signed_in: str | None = Field(sa_type=DateTime(timezone=True), nullable=True, default=None)
+
     password_reset: 'PasswordReset' = Relationship(
         back_populates="attendee_account",
         sa_relationship_kwargs={'lazy': 'select', 'cascade': 'all,delete-orphan', 'passive_deletes': True})
@@ -2751,9 +3023,9 @@ class AttendeeAccount(MagModel, table=True):
     panel_applications: list['PanelApplication'] = Relationship(back_populates="attendee_account")
     indie_studios: list['IndieStudio'] = Relationship(back_populates="attendee_account")
     mits_teams: list['MITSTeam'] = Relationship(back_populates="attendee_account")
-    imported: bool = False
-    unused_years: int = 0
-    last_signed_in: str | None = Field(sa_type=DateTime(timezone=True), nullable=True, default=None)
+    waitlist_signups: list['BadgeWaitlistSignup'] = Relationship(
+        back_populates="attendee_account",
+        sa_relationship_kwargs={'order_by': '(BadgeWaitlistSignup.waitlist_type, BadgeWaitlistSignup.waitlist_position, BadgeWaitlistSignup.signup_order)'})
 
     email_model_name: ClassVar = 'account'
 
@@ -2864,7 +3136,7 @@ class AttendeeAccount(MagModel, table=True):
     @property
     def valid_adults(self):
         return [attendee for attendee in self.valid_attendees if attendee.birthdate and attendee.age_now_or_at_con >= 17]
-    
+
     @property
     def badges_needing_adults(self):
         return [a for a in self.valid_attendees if a.birthdate and a.age_now_or_at_con < c.ACCOMPANYING_ADULT_AGE]
@@ -2914,6 +3186,10 @@ class AttendeeAccount(MagModel, table=True):
                        key=lambda a: a.first_name)
 
     @property
+    def placeholder_badges(self):
+        return [attendee for attendee in self.attendees if attendee.placeholder and attendee.is_valid]
+
+    @property
     def volunteering_attendees(self):
         return [attendee for attendee in self.attendees if attendee.has_badge
                 and attendee.staffing and attendee.badge_type != c.CONTRACTOR_BADGE]
@@ -2928,6 +3204,49 @@ class AttendeeAccount(MagModel, table=True):
         return [attendee for attendee in self.attendees
                 if attendee.badge_status in [c.REFUNDED_STATUS, c.DEFERRED_STATUS]
                 and not attendee.current_attendee]
+
+    def used_waitlist_signups(self, badge_type):
+        used_count = 0
+        for signup in self.waitlist_signups:
+            if signup.waitlist_type == badge_type:
+                if not signup.attendee_id and signup.status == c.PENDING:
+                    used_count += 1
+                elif signup.attendee and signup.attendee.has_badge:
+                    used_count += 1
+        return used_count
+
+    @property
+    def has_waitlist_signups_available(self):
+        for badge_type in c.WAITLIST_BADGE_TYPES:
+            if badge_type not in c.BADGE_WAITLIST_LIMITS:
+                return True
+            elif self.available_badge_waitlist_signups(badge_type) > 0:
+                return True
+        return False
+
+    def available_badge_waitlist_signups(self, badge_type):
+        return c.BADGE_WAITLIST_LIMITS[badge_type] - self.used_waitlist_signups(badge_type)
+
+    @property
+    def pending_waitlist_signups(self):
+        return [signup for signup in self.waitlist_signups if signup.attendee_id == None 
+                and signup.offered_badge == None and signup.status == c.PENDING]
+    
+    @property
+    def offered_waitlist_signups(self):
+        return [signup for signup in self.waitlist_signups if signup.offered_badge != None and 
+                (signup.attendee is None or signup.attendee.badge_status == c.PENDING_STATUS)
+                and signup.status == c.PENDING]
+
+    @property
+    def pending_waitlist_signups_positions(self):
+        signups = self.pending_waitlist_signups
+        positions_by_id = BadgeWaitlistSignup.current_positions(self.session, signups)
+
+        positions_by_signup = {}
+        for signup in signups:
+            positions_by_signup[signup] = positions_by_id.get(signup.id)
+        return positions_by_signup
 
 
 # Index normalized_email for basic search performance gains

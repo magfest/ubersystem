@@ -26,7 +26,7 @@ from uber.models import (AdminAccount, ApiToken, Attendee, AttendeeAccount, Attr
                          ArtShowApplication, ArtistMarketplaceApplication, BadgeInfo, Department, DeptMembership,
                          DeptRole, Event, IndieJudge, IndieStudio, Job, Session, Shift, Group,
                          GuestGroup, LotteryApplication)
-from uber.models.hotel import (HotelExportLog, HotelRoomInventory, LotteryHotel,
+from uber.models.hotel import (HotelExportLog, HotelRoomInventory, InventoryPartition, LotteryHotel,
                                RoomAssignment, room_assignment_occupant)
 from uber.hotel.queries import shared_room_eligible_query
 from uber.models.badge_printing import PrintJob
@@ -1574,6 +1574,52 @@ class HotelLookup:
                 'has_live_room': bool(a.active_room_assignments),
             } for a in query.all()]
 
+    def inventory(self):
+        """
+        Returns every hotel room inventory block, inactive ones included, for
+        a client (tuber's room export) that needs to pick the `inventory_id`
+        it passes to `update_assignment`.
+
+        Each entry has the block's id, name (its own, or its room/suite
+        type's when it has none), hotel_id, hotel_name, room_type_name,
+        capacity, quantity, is_suite and active.
+        """
+        with Session() as session:
+            blocks = session.query(HotelRoomInventory).all()
+            return sorted([{
+                'id': str(inv.id),
+                'name': inv.name or inv.display_name,
+                'hotel_id': str(inv.hotel_id) if inv.hotel_id else None,
+                'hotel_name': inv.hotel.name if inv.hotel else '',
+                'room_type_name': inv.room_or_suite_type.name if inv.room_or_suite_type else '',
+                'capacity': inv.capacity,
+                'quantity': inv.quantity,
+                'is_suite': inv.is_suite,
+                'active': inv.active,
+            } for inv in blocks], key=lambda entry: (entry['hotel_name'], entry['name']))
+
+    def partitions(self):
+        """
+        Returns every inventory partition, inactive ones included, for a
+        client that needs to pick the `partition_id` it passes to
+        `update_assignment`.
+
+        Each entry has the partition's id, name, description and active
+        flag, plus `blocks`: the inventory blocks it draws from, as dicts of
+        inventory_id and quantity. The bill reference is left out.
+        """
+        with Session() as session:
+            partitions = session.query(InventoryPartition).options(
+                selectinload(InventoryPartition.blocks)).order_by(InventoryPartition.name).all()
+            return [{
+                'id': str(partition.id),
+                'name': partition.name,
+                'description': partition.description,
+                'active': partition.active,
+                'blocks': [{'inventory_id': str(block.inventory_id), 'quantity': block.quantity}
+                           for block in partition.blocks],
+            } for partition in partitions]
+
     @api_auth('api_update')
     def update_inventory(self, id=None, **kwargs):
         """
@@ -1669,7 +1715,10 @@ class HotelLookup:
         status, payment_type, assigned_check_in_date, assigned_check_out_date,
         deposit_cutoff_date, booking_url, hotel_confirmation_number,
         cancellation_confirmation_number, room_number, special_requests,
-        hotel_rewards_number, admin_notes, occupants.
+        hotel_rewards_number, admin_notes, occupant_message, occupants.
+
+        `occupant_message` is shown to the occupants of a staff crash space
+        room. `special_requests` and `admin_notes` are never shown to them.
 
         `occupants`, when given, replaces the room's occupant list. Each
         entry is an attendee id, or a dict of attendee_id plus optional
@@ -1744,12 +1793,21 @@ class HotelLookup:
                          'deposit_cutoff_date', 'booking_url',
                          'hotel_confirmation_number', 'cancellation_confirmation_number',
                          'room_number', 'special_requests', 'hotel_rewards_number',
-                         'admin_notes']:
+                         'admin_notes', 'occupant_message']:
                 if attr in kwargs:
                     setattr(assignment, attr, kwargs[attr])
+            if occupant_rows is not None and assignment.attendee_id and (
+                    {a.id for a in assignment.effective_occupants} != set(occupant_rows) | {assignment.attendee_id}):
+                # The rows are replaced in SQL below, which the model's own stamp cannot see.
+                assignment.last_modified_at = datetime.now(pytz.UTC)
             session.add(assignment)
             if occupant_rows is not None:
                 session.flush()
+                before = {a.id: a for a in assignment.occupants}
+                for attendee_id in set(before) - set(occupant_rows):
+                    assignment.track_roommate(c.ITEM_REMOVED, before[attendee_id])
+                for attendee_id in set(occupant_rows) - set(before):
+                    assignment.track_roommate(c.ITEM_ADDED, session.get(Attendee, attendee_id))
                 session.execute(room_assignment_occupant.delete().where(
                     room_assignment_occupant.c.room_assignment_id == assignment.id))
                 if occupant_rows:

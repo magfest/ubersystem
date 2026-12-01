@@ -50,8 +50,9 @@ from uber.hotel.imports import (apply_cancellation_rows, apply_confirmation_rows
                                 parse_iso_date, parse_spreadsheet)
 from uber.hotel.service import (RoomAssignmentError, add_room_occupant, apply_room_assignment_edits,
                                 assign_physical_room, cancel_room_occupant_invite,
-                                create_room_assignment, remove_room_occupant,
-                                validate_physical_room)
+                                create_room_assignment, hotel_sourced_changes,
+                                queue_confirmation_updated_email, remove_room_occupant,
+                                require_room_badge, validate_physical_room)
 from uber.hotel.solver import (LOTTERY_TYPE_BOTH,
                                        adjust_available_rooms,
                                        build_eligible_applications,
@@ -516,26 +517,6 @@ def _notify_partition_owners_of_inventory_change(session, partition, change_desc
             'attendee': recipient, 'partition': partition,
             'change_description': change_description,
         })
-
-
-def _send_confirmation_updated_email(session, assignment):
-    """Notify the attendee that hotel_confirmation_number has changed.
-
-    Direct send rather than AutomatedEmailFixture so it fires exactly once
-    at the change site (the import endpoint or the API). Called after the
-    field is set on `assignment` but before commit.
-    """
-    if not assignment or not assignment.attendee_id:
-        return
-    attendee = session.query(Attendee).get(assignment.attendee_id)
-    if not attendee:
-        return
-    EmailService.queue_email(
-        session, 'hotel_lottery_confirmation_updated', assignment,
-        subject=f"{c.EVENT_NAME_AND_YEAR}: Hotel confirmation number updated",
-        data={
-        'attendee': attendee, 'assignment': assignment,
-    })
 
 
 def _queue_waitlist_fulfilled_email(session, ra):
@@ -1283,6 +1264,27 @@ class Root:
         except Exception as e:
             return {'success': False, 'error': str(e)}
 
+    @ajax
+    def vault_aoc(self, session):
+        """Link to PCI Vault's current PCI DSS Attestation of Compliance.
+
+        Fetched on demand (not on page load) because the document is
+        confidential; the link is returned to the admin's browser and never
+        logged or stored.
+        """
+        if not c.VAULT_ENABLED:
+            return {'error': 'Vault integration is not enabled.'}
+
+        from uber.vault import get_certificate_url
+
+        try:
+            url = get_certificate_url()
+        except Exception as e:
+            return {'success': False, 'error': str(e)}
+        if not url:
+            return {'success': False, 'error': 'PCI Vault did not return a certificate link.'}
+        return {'success': True, 'url': url}
+
     def manage_hotels(self, session, message=''):
         hotels = session.query(LotteryHotel).order_by(LotteryHotel.name).all()
         return {
@@ -1672,10 +1674,8 @@ class Root:
 
         # Confirmation and cancellation numbers go through the shared
         # row-appliers (uber.hotel.imports): every-assignment matching, one
-        # applied count per assignment touched. Email behavior stays here.
-        conf_preview = apply_confirmation_rows(
-            session, rows, apply_changes=True,
-            on_update=lambda ra: _send_confirmation_updated_email(session, ra))
+        # applied count per assignment touched.
+        conf_preview = apply_confirmation_rows(session, rows, apply_changes=True)
         updated = conf_preview['applied']
 
         # Unlike the cancellations import page - where a row's presence
@@ -1749,7 +1749,7 @@ class Root:
         message = "; ".join(msg_parts) or "No matching rows to import."
         raise HTTPRedirect('export_tracking?message={}', message)
 
-    def hotel_export_details(self, session, hotel_id, page='1', page_size='25'):
+    def hotel_export_details(self, session, hotel_id, page='1', page_size='25', pending_only=''):
         """Per-room export/import detail for a single hotel, used by the
         modal on the export tracking page. Returns a server-rendered
         partial (no base layout) for direct injection into the modal body.
@@ -1783,6 +1783,12 @@ class Root:
                           RoomAssignment.is_live)
                   .order_by(RoomAssignment.parent_assignment_id.asc().nullsfirst(),
                             RoomAssignment.created.asc()))
+        if pending_only and last_export:
+            # Everything derive_sync_status would not call in_sync.
+            base_q = base_q.filter(or_(
+                RoomAssignment.last_modified_at > last_export.exported_at,
+                RoomAssignment.hotel_confirmation_number == None,  # noqa: E711
+                func.trim(RoomAssignment.hotel_confirmation_number) == ''))
         assignments, total, page_num, page_count = paginate(
             base_q, page, page_size, default_size=25, min_size=5, max_size=200)
         ps = clamp_page_size(page_size, default_size=25, min_size=5, max_size=200)
@@ -1797,6 +1803,7 @@ class Root:
             'hotel': hotel,
             'last_export': last_export,
             'bookings': bookings,
+            'pending_only': bool(pending_only),
             'page': page_num,
             'page_size': ps,
             'total': total,
@@ -1940,6 +1947,7 @@ class Root:
 
             column_map, format_map, enum_map, header_map = {}, {}, {}, {}
             for key, value in params.items():
+                value = mapping.single_value(value)
                 if key.startswith('column__') and value:
                     column_map[key[len('column__'):]] = value
                 elif key.startswith('raw__') and value:
@@ -1964,10 +1972,12 @@ class Root:
             raise HTTPRedirect('import_templates?message={}',
                                f'{template.name or "Format"} saved.')
 
+        template.column_map = mapping.clean_column_map(template.column_map)
+
         return {
             'template': template,
             'target_fields': mapping.TARGET_FIELDS,
-            'payment_types': c.HOTEL_PAYMENT_TYPE_OPTS,
+            'enum_choices': mapping.enum_choices(session),
             'message': message,
         }
 
@@ -2026,8 +2036,13 @@ class Root:
             return {'error': error}
 
         counts = mapping.counts_for(rows)
+        # Up to ten of each outcome, so the rare ones are not crowded out.
         sample = []
-        for row in rows[:10]:
+        shown = dict.fromkeys(counts, 0)
+        for row in rows:
+            if shown[row['status']] >= 10:
+                continue
+            shown[row['status']] += 1
             sample.append({
                 'status': row['status'],
                 'mapped': {mapping.TARGETS_BY_KEY[k]['label']: v
@@ -2038,7 +2053,8 @@ class Root:
         return {'ok': True, 'headers': fieldnames,
                 'header_pairs': [{'raw': raw_header, 'key': key}
                                  for raw_header, key in header_pairs],
-                'total': len(rows), 'counts': counts, 'sample': sample}
+                'total': len(rows), 'counts': counts, 'sample': sample,
+                'enum_values': mapping.enum_source_values(rows, draft)}
 
     def delete_import_template(self, session, id='', csrf_token=None):
         from uber.models.hotel import ImportMappingTemplate
@@ -2105,10 +2121,12 @@ class Root:
         for row in rows:
             ids = row.get('assignment_ids', [])
             primary = by_id.get(ids[0]) if len(ids) == 1 else None
-            diff = mapping.diff_row(primary, row.get('mapped', {})) if primary else []
+            via = row.get('via', '')
+            diff = mapping.diff_row(primary, row.get('mapped', {}), via=via) if primary else []
             prepared.append({
                 'index': row.get('index'),
                 'status': row.get('status'),
+                'via': via,
                 'source': row.get('source', {}),
                 'mapped': row.get('mapped', {}),
                 'assignment': primary,
@@ -2169,11 +2187,16 @@ class Root:
         if row is None:
             return {'error': 'That row is no longer in this upload.'}
 
+        if row.get('via') == 'roommate' and field.startswith('attendee.'):
+            return {'error': "This row names a roommate, so it cannot change the room leader's details."}
+
         value = (row.get('mapped') or {}).get(field, '')
+        previous = ra.hotel_confirmation_number or ''
         ok, message = mapping.sync_value(session, ra, field, value)
         if not ok:
             session.rollback()
             return {'error': message}
+        queue_confirmation_updated_email(session, ra, previous)
         session.commit()
         return {'ok': True, 'message': message,
                 'current': mapping._current_value(ra, field)}
@@ -2181,7 +2204,8 @@ class Root:
     @ajax
     def resolve_import_row(self, session, file_id='', row_index='',
                            assignment_id='', csrf_token=None):
-        """Point an ambiguous row at one booking.
+        """Point a row at one booking, whether it was ambiguous, unmatched,
+        or matched to the wrong one.
 
         Stamps the row's acknowledgement number onto the chosen booking, so
         that booking matches outright on every later upload rather than
@@ -2198,39 +2222,28 @@ class Root:
         if not record or not ra:
             return {'error': 'That upload or booking no longer exists.'}
 
-        rows = list(record.parsed_rows or [])
-        row = next((r for r in rows if str(r.get('index')) == str(row_index)), None)
-        stored = row is not None
-        if row is None:
-            # Rows past the storage cap live only in the retained file.
-            row = next((r for r in mapping.full_parsed_rows(session, record)
-                        if str(r.get('index')) == str(row_index)), None)
-        if row is None:
+        if not mapping.assign_row(session, record, row_index, ra):
             return {'error': 'That row is no longer in this upload.'}
-
-        confirmation = (row.get('mapped') or {}).get(
-            'assignment.hotel_confirmation_number', '').strip()
-        if confirmation:
-            ra.hotel_confirmation_number = confirmation
-            session.add(ra)
-
-        previous_status = row.get('status')
-        row['assignment_ids'] = [str(ra.id)]
-        row['status'] = 'matched'
-        if stored:
-            record.parsed_rows = rows
-        # Adjusted incrementally rather than recounted, because the stored
-        # rows may be only a slice of the file.
-        if previous_status != 'matched':
-            record.matched_count += 1
-            if previous_status == 'ambiguous':
-                record.ambiguous_count = max(0, record.ambiguous_count - 1)
-            elif previous_status == 'unmatched':
-                record.unmatched_count = max(0, record.unmatched_count - 1)
-        session.add(record)
         session.commit()
 
         return {'ok': True, 'message': f'Row matched to {ra.room_summary}.'}
+
+    @ajax_gettable
+    def search_import_bookings(self, session, file_id='', q=''):
+        """Bookings an import row could be pointed at by hand."""
+        from uber.hotel import mapping
+
+        record = session.query(HotelImportFile).get(file_id)
+        if not record:
+            return {'error': 'That upload no longer exists.'}
+        found = mapping.search_bookings(session, q, hotel_id=record.hotel_id or None)
+        return {'results': [{
+            'id': str(ra.id),
+            'name': ra.attendee.full_name if ra.attendee else 'Unknown',
+            'email': ra.attendee.email if ra.attendee else '',
+            'room': ra.room_summary,
+            'confirmation': ra.hotel_confirmation_number or '',
+        } for ra in found]}
 
     def mark_import_processed(self, session, id='', status='processed',
                               csrf_token=None):
@@ -3245,11 +3258,7 @@ class Root:
             if kind == 'cancellation':
                 preview = apply_cancellation_rows(session, rows, apply_changes)
             else:
-                # Email behavior stays with this controller: the admin
-                # confirmation import notifies the attendee per change.
-                preview = apply_confirmation_rows(
-                    session, rows, apply_changes,
-                    on_update=lambda ra: _send_confirmation_updated_email(session, ra))
+                preview = apply_confirmation_rows(session, rows, apply_changes)
 
             if apply_changes and preview['applied']:
                 session.commit()
@@ -3536,6 +3545,13 @@ class Root:
                                            assignment.id, msg)
 
                     if picked_attendee != assignment.attendee_id:
+                        new_booker = session.query(Attendee).get(picked_attendee)
+                        if not new_booker:
+                            fail('Attendee not found.')
+                        try:
+                            require_room_badge(new_booker)
+                        except RoomAssignmentError as e:
+                            fail(e.message)
                         assignment.attendee_id = picked_attendee
                         session.add(assignment)
                     if (not assignment.assignment_reason
@@ -3591,6 +3607,10 @@ class Root:
                 params['attendee_id'])
             if prefill_attendee:
                 assignment.attendee_id = prefill_attendee.id
+                try:
+                    require_room_badge(prefill_attendee)
+                except RoomAssignmentError as e:
+                    message = message or e.message
 
         # Availability per inventory block, per scope: '' keys the main
         # (unpartitioned) pool, partition ids key their blocks.
@@ -4200,7 +4220,7 @@ class Root:
         q = build_room_assignment_query(
             session, status=status, hotel_id=hotel_id,
             partition_id=partition_id, search=search_term,
-            attendee_id=attendee_id)
+            attendee_id=attendee_id, include_roommate_rooms=True)
 
         # Column sort. Joins use aliases so they can't collide with the
         # joins the shared query layer adds for searching. The default

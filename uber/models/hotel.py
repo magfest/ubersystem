@@ -21,7 +21,7 @@ from uber.decorators import presave_adjustment
 from uber.hotel.config import hotel_lottery_config, late_run_open
 from uber.models import MagModel
 from uber.models.types import Choice, RankedList, UniqueList, DefaultColumn as Column, DefaultField as Field, DefaultRelationship as Relationship
-from uber.utils import RegistrationCode
+from uber.utils import RegistrationCode, localized_now
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +56,24 @@ room_assignment_occupant = sa.Table(
     sa.Column('check_out_date', Date, nullable=True),
     sa.Index('ix_room_assignment_occupant_attendee_id', 'attendee_id'),
 )
+
+
+def room_email_exists(session, ident, room_ids, unsent_only=False, include_unflushed=True):
+    """Whether any of these rooms has an email with this ident. Emails queued
+    earlier in this transaction count unless `include_unflushed` is False."""
+    from uber.models.email import Email
+
+    room_ids = set(room_ids)
+    if not session or not room_ids:
+        return False
+    if include_unflushed and any(
+            isinstance(obj, Email) and obj.ident == ident and obj.fk_id in room_ids for obj in session.new):
+        return True
+    query = session.query(Email.id).filter(Email.ident == ident, Email.model == 'RoomAssignment',
+                                           Email.fk_id.in_(room_ids))
+    if unsent_only:
+        query = query.filter(Email.status != c.SENT)
+    return session.query(query.exists()).scalar()
 
 
 class LotteryApplication(MagModel, table=True):
@@ -1127,6 +1145,8 @@ class RoomAssignment(MagModel, table=True):
     last_modified_at: datetime | None = Field(sa_type=DateTime(timezone=True), nullable=True)
     last_confirmed_at: datetime | None = Field(sa_type=DateTime(timezone=True), nullable=True)
     admin_notes: str = ''
+    # Shown to a staff crash space room's occupants; tuber's room `messages`.
+    occupant_message: str = ''
 
     # Occupants (who's sleeping in the room). Distinct from `attendee` which
     # is the booker / name on the reservation. Group leaders edit this per
@@ -1231,18 +1251,21 @@ class RoomAssignment(MagModel, table=True):
         return self.assignment_reason == c.STAFF_CRASH_SPACE
 
     @property
-    def effective_occupants(self):
-        """Attendees sleeping in this room: the managed occupants list when
-        set, else the booker plus their group members (the solver's default
-        before anyone edits the list). Always a list of Attendee records."""
-        if self.occupants:
-            return list(self.occupants)
+    def implied_occupants(self):
+        """The booker plus their lottery group's valid members: who is in the
+        room when it has no occupant list of its own."""
         occupants = [self.attendee] if self.attendee else []
         app = self.lottery_application
         if app:
             occupants.extend(m.attendee for m in (app.valid_group_members or [])
-                             if m.attendee)
+                             if m.attendee and m.attendee not in occupants)
         return occupants
+
+    @property
+    def effective_occupants(self):
+        """Attendees sleeping in this room: the occupants list, else the
+        implied occupants. Always a list of Attendee records."""
+        return list(self.occupants) if self.occupants else self.implied_occupants
 
     @property
     def payment_type_config(self):
@@ -1392,6 +1415,71 @@ class RoomAssignment(MagModel, table=True):
         return self.deposit_cutoff_date
 
     @property
+    def card_deadline_passed(self):
+        """True once the expiry cron would cancel this room if its card came off."""
+        return bool(self.require_cc and self.deposit_cutoff_date
+                    and self.deposit_cutoff_date < localized_now().date())
+
+    @property
+    def leader_change_blocked(self):
+        # Changing the leader clears the card, so past the deadline it would expire the room.
+        return any(room.card_deadline_passed for room in [self] + list(self.child_assignments))
+
+    def confirmation_siblings(self):
+        """The booker's other rooms that carry this room's hotel confirmation
+        number. Imports write one number to every room on a booking."""
+        from sqlalchemy.orm import object_session
+        session = object_session(self)
+        number = self.hotel_confirmation_number
+        if not session or not number or not self.attendee_id:
+            return []
+        rooms = session.query(RoomAssignment).filter(
+            RoomAssignment.attendee_id == self.attendee_id, RoomAssignment.id != self.id)
+        # Compared in Python: autoflush is off, so a number set in this transaction is not in the database yet.
+        return [room for room in rooms if room.hotel_confirmation_number == number]
+
+    @property
+    def announces_confirmation_number(self):
+        """Whether this room sends the booker hotel_lottery_confirmation_uploaded.
+        One room per booking sends it: the earliest live one, and none once
+        any room on the booking already has the email."""
+        siblings = self.confirmation_siblings()
+        if not siblings:
+            return True
+        if room_email_exists(object_session(self), 'hotel_lottery_confirmation_uploaded', [s.id for s in siblings]):
+            return False
+
+        def order(room):
+            return (room.created is None, room.created, str(room.id))
+        return not any(s.is_live and s.is_released and not s.cancellation_confirmation_number
+                       and order(s) < order(self) for s in siblings)
+
+    @property
+    def leader_email_applies(self):
+        """Whether this room's queued hotel_room_leader_changed email should still send.
+
+        This is not an eligibility rule; only queue_new_leader_email creates the
+        email. Requiring the stored email keeps the sweep from generating it, and
+        the sender deletes the copy once the room no longer needs a card. Unflushed
+        copies do not count, or the before-commit email check queues a second one.
+        """
+        # The email lookup comes before the lazy loads, since the sweep runs this on every live room.
+        return bool(self.is_live
+                    and room_email_exists(object_session(self), 'hotel_room_leader_changed', [self.id],
+                                          include_unflushed=False)
+                    and self.is_released
+                    and any(room.needs_card for room in [self, *self.child_assignments]))
+
+    def extend_passed_card_deadlines(self, days=2):
+        """Push any passed card deadline on this room and its connectors to
+        `days` from today. Returns the new deadline, or None if none had passed."""
+        new_deadline = None
+        for room in [self] + list(self.child_assignments):
+            if room.card_deadline_passed:
+                new_deadline = room.deposit_cutoff_date = localized_now().date() + timedelta(days=days)
+        return new_deadline
+
+    @property
     def is_waitlisted(self):
         """True iff the attendee asked for a wider window than they
         currently hold confirmed - i.e. the waitlisted_* range strictly
@@ -1503,6 +1591,9 @@ class RoomAssignment(MagModel, table=True):
         the hotel's record of who's checking in doesn't match anyone in
         the room.
         """
+        if not self.is_new and not self.occupants:
+            # Without this, saving a room that had no list would drop its implied group members.
+            self.occupants.extend(self.implied_occupants)
         if not self.attendee_id:
             return
         attendee = self.attendee
@@ -1520,11 +1611,34 @@ class RoomAssignment(MagModel, table=True):
         tracked = ['attendee_id', 'inventory_id', 'partition_id', 'assignment_reason',
                    'status', 'payment_type', 'assigned_check_in_date', 'assigned_check_out_date',
                    'deposit_cutoff_date', 'booking_url', 'hotel_confirmation_number',
-                   'cancellation_confirmation_number', 'special_requests', 'hotel_rewards_number',
+                   'cancellation_confirmation_number', 'room_number', 'special_requests', 'hotel_rewards_number',
                    'cc_token', 'cc_captured_at',
                    'address1', 'address2', 'city', 'region', 'zip_code', 'country']
-        if any(getattr(self, f) != self.orig_value_of(f) for f in tracked):
+        session = object_session(self)
+        if session is not None and session.info.get('hotel_sourced'):
+            # The hotel made this change, so it has already seen it.
+            return
+        if any(getattr(self, f) != self.orig_value_of(f) for f in tracked) or self._roommates_changed():
             self.last_modified_at = datetime.now(UTC)
+
+    def track_roommate(self, action, attendee):
+        """Log a roommate joining or leaving, on both their history and the booker's."""
+        from uber.models.tracking import Tracking
+        if attendee.id == self.attendee_id:
+            return
+        Tracking.track_collection_change(
+            action, self, attendee, also_link=[f'attendee({self.attendee_id})'] if self.attendee_id else [])
+
+    def _roommates_changed(self):
+        """Whether this flush changes who is in the room. Writing out a
+        room's implied occupants as its list is not a change."""
+        state = sa.inspect(self).attrs.occupants
+        if not state.history.has_changes():
+            return False
+        history = state.load_history()
+        before = list(history.unchanged or ()) + list(history.deleted or ())
+        return ({a.id for a in before or self.implied_occupants}
+                != {a.id for a in self.effective_occupants})
 
 
 class RoomAssignmentInvite(MagModel, table=True):

@@ -41,7 +41,7 @@ var updateAttendee = function(submit_button_name=''){
     });
     setTimeout(function(){ 
       if($('#attendee_modal').is(':visible')) {
-        window.history.replaceState("", document.title, window.location.href.replace(location.hash, "") + old_hash); 
+        window.history.replaceState("", document.title, window.location.href.replace(location.hash, "") + old_hash);
         }
       }, 1000);
 };
@@ -102,8 +102,10 @@ if($.field('return_to')) {
       <input type="hidden" name="return_to" value="" />
       {% endif %}
   </form>
+  {% if c.CURRENT_ADMIN.can_delete_badges %}
   <input type="submit" form="delete_attendee" class="btn btn-danger" value="{% if attendee.unassigned_group_reg %}Delete this group badge{% elif attendee.group %}Unassign this group badge{% else %}Delete Attendee{% endif %}"
                   {% if attendee.cannot_delete_badge_reason %} style="background-color:#BCBCBC" title="{{ attendee.cannot_delete_badge_reason }}" disabled {% endif %}/>
+  {% endif %}
   {% if c.HAS_SECURITY_ADMIN_ACCESS %}
   <a href="../security_admin/watchlist_form?attendee_id={{ attendee.id }}" class="btn btn-warning">Add to Watchlist</a>
   {% endif %}
@@ -137,9 +139,11 @@ if($.field('return_to')) {
   <input type="hidden" name="id" value="{{ attendee.id }}">
 </form>
 {% endif %}
-{% for badge in attendee.allocated_badges|rejectattr('active') %}
+{% for badge in attendee.allocated_badges %}
+{% if badge != attendee.active_badge %}
 <form method="post" id="activate_badge-{{ badge.id }}" action="activate_badge"><input type="hidden" name="id" value="{{ badge.id }}"></form>
 <form method="post" id="undo_badge_pickup-{{ badge.id }}" action="undo_badge_pickup"><input type="hidden" name="id" value="{{ badge.id }}"></form>
+{% endif %}
 {% endfor %}
 
 {{ form_macros.form_validation('attendee_form', '../registration/validate_attendee', callback="updateAttendee(submit_button_name)") }}

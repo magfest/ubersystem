@@ -1,13 +1,21 @@
 from wtforms import (BooleanField, IntegerField, EmailField, HiddenField, SelectField,
-                     StringField, validators, TextAreaField)
+                     StringField, validators, TextAreaField, SelectMultipleField)
 from wtforms.validators import ValidationError, StopValidation
 
 from uber.config import c
 from uber.forms import (MagForm, CustomValidation, NumberInputGroup)
 from uber.custom_tags import readable_join
+from uber.forms.widgets import MultiCheckbox
 
 
-__all__ = ['ArtistMarketplaceForm', 'AdminArtistMarketplaceForm']
+__all__ = ['ArtistMarketplaceForm', 'AdminArtistMarketplaceForm', 'ArtistAlleyForm']
+
+
+class ArtistAlleyForm(MagForm):
+    badge_num = IntegerField('Badge Number', default='')
+    artist_name = StringField('Artist Name')
+    tax_number = StringField('Illinois Business Tax Number')
+    days = SelectMultipleField('Day(s) Vended', coerce=int, choices=c.ARTIST_ALLEY_DAY_OPTS, widget=MultiCheckbox())
 
 
 class ArtistMarketplaceForm(MagForm):

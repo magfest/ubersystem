@@ -6,6 +6,28 @@ from uber.config import c
 from uber.forms.artist_marketplace import *
 from uber.model_checks import validation
 from uber.utils import localized_now
+from uber.validations import badge_num_has_badge
+
+
+ArtistAlleyForm.field_validation.required_fields = {
+    'badge_num': "Please enter a badge number.",
+    'days': "Please select at least one day this artist vended.",
+}
+
+
+ArtistAlleyForm.field_validation.validations['tax_number']['pattern_match'] = validators.Regexp(
+    "^[0-9-]*$", message="Please use only numbers and hyphens for the artist's IBT number.")
+
+
+@ArtistAlleyForm.field_validation('badge_num')
+def badge_num_badge(form, field):
+    if not field.data:
+        return
+
+    try:
+        badge_num_has_badge(field.data)
+    except ValidationError as e:
+        raise e
 
 
 ArtistMarketplaceForm.field_validation.required_fields = {

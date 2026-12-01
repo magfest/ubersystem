@@ -608,6 +608,7 @@ class AuthNetRequestMixin:
 
     def send_authorizenet_txn(self, session, txn_type=c.AUTHCAPTURE, **params):
         # TODO: We should probably split this out quite a bit, it's a mess
+        from uber.utils import get_origin_ip
 
         payment_profile = None
         order = None
@@ -665,7 +666,7 @@ class AuthNetRequestMixin:
             transaction.order = order
 
         transaction.transactionType = c.AUTHNET_TXN_TYPES[txn_type]
-        transaction.customerIP = cherrypy.request.headers.get('X-Forwarded-For', cherrypy.request.remote.ip)
+        transaction.customerIP = get_origin_ip()
 
         if self.amount:
             transaction.amount = self.dollar_amount
@@ -1005,7 +1006,9 @@ class RefundRequest(TransactionRequest):
         log.debug('REFUND: attempting to refund card transaction with ID {} {} cents',
                   self.charge_id, str(self.amount))
 
-        self.tracker = TxnRequestTracking(workstation_num=cherrypy.session.get('reg_station', '0'), fk_id=model_id,
+        # The refund's intent ID is built from incr_id before the tracker is saved
+        self.tracker = TxnRequestTracking(incr_id=self.session.scalar(TxnRequestTracking.incr_id_seq.next_value()),
+                                          workstation_num=cherrypy.session.get('reg_station', '0'), fk_id=model_id,
                                           terminal_id=terminal_id, who=AdminAccount.admin_name())
 
         self.items_to_add.add(self.tracker)
@@ -1093,7 +1096,7 @@ class RefundRequest(TransactionRequest):
 
             return_response_json = return_response.json()
             self.tracker.response = return_response_json
-            self.tracker.resolved = datetime.now(UTC)
+            self.tracker.resolved = datetime.now(pytz.UTC)
 
             self.spin_request.log_api_response(return_response_json)
 
@@ -1201,7 +1204,7 @@ class SpinTerminalRequest(TransactionRequest):
         except AttributeError:
             response_json = response
         self.tracker.response = response_json
-        self.tracker.resolved = datetime.now(UTC)
+        self.tracker.resolved = datetime.now(pytz.UTC)
 
         receipt_items_to_add = self.get_receipt_items_to_add()
         if receipt_items_to_add:
@@ -1331,7 +1334,8 @@ class SpinTerminalRequest(TransactionRequest):
         if spin_rest_utils.no_retry_error(response_json):
             return
         session.commit()
-        new_tracker = TxnRequestTracking(workstation_num=self.tracker.workstation_num,
+        new_tracker = TxnRequestTracking(incr_id=session.scalar(TxnRequestTracking.incr_id_seq.next_value()),
+                                         workstation_num=self.tracker.workstation_num,
                                          terminal_id=self.tracker.terminal_id,
                                          fk_id=self.tracker.fk_id,
                                          who=self.tracker.who)
@@ -1961,6 +1965,9 @@ class ReceiptManager:
                     model.badge_status = c.NEW_STATUS
                 if model.paid in [c.NOT_PAID, c.PENDING]:
                     model.paid = c.HAS_PAID
+                if c.BADGE_WAITLIST_ENABLED and model.waitlist_signup and model.waitlist_signup.refund_badge:
+                    from uber.tasks.registration import refund_badge_from_waitlist
+                    refund_badge_from_waitlist.delay(model.waitlist_signup.refund_badge.id)
             if isinstance(model, Group) and model.is_paid:
                 for attendee in model.attendees:
                     if attendee.paid == c.PAID_BY_GROUP and attendee.badge_status == c.NEW_STATUS and \
@@ -1987,6 +1994,7 @@ class ReceiptManager:
                     session.delete(badge_pickup_group)
                     session.commit()
 
+            # TODO: These notifications are reporting the total, not what was just paid
             if model and isinstance(model, Group) and model.is_dealer and not txn.receipt.open_purchase_items:
                 EmailService.queue_email(session, 'dealer_payment_admin', to=c.MARKETPLACE_NOTIFICATIONS_EMAIL,
                                          data={'group': model, 'amount_paid_repr': model.amount_paid_repr})

@@ -26,13 +26,12 @@ from uber.decorators import ajax, ajax_gettable, any_admin_access, all_renderabl
     requires_account, site_mappable, public
 from uber.errors import HTTPRedirect
 from uber.forms import load_forms
-from uber.models import (Attendee, AttendeeAccount, AdminAccount, BadgeInfo, Email, EscalationTicket, Group, Job, PageViewTracking,
-                         TxnRequestTracking, PasswordReset,
-                         PrintJob, PromoCode, PromoCodeGroup, ReportTracking, Sale, Session, Shift, Tracking, ReceiptTransaction,
-                         WorkstationAssignment)
+from uber.models import (AccessTracking, Attendee, AttendeeAccount, AdminAccount, BadgeInfo, Email, EscalationTicket, Group, Job,
+                         PageViewTracking, TxnRequestTracking, PasswordReset, PrintJob, PromoCode, PromoCodeGroup, ReportTracking,
+                         Sale, Session, Shift, Tracking, ReceiptTransaction, WorkstationAssignment)
 from uber.site_sections.preregistration import check_if_can_reg
 from uber.utils import add_opt, check, check_pii_consent, get_page, hour_day_format, \
-    localized_now, Order, validate_model, normalize_email_legacy
+    localized_now, Order, validate_model, normalize_email_legacy, SignNowRequest
 from uber.payments import TransactionRequest, ReceiptManager, SpinTerminalRequest
 
 log = logging.getLogger(__name__)
@@ -46,6 +45,35 @@ def check_atd(func):
         else:
             raise HTTPRedirect('index')
     return checking_at_the_door
+
+
+def check_volunteering_doc(session, attendee):
+    volunteer_signnow_last_emailed = None
+    volunteer_signnow_signed = False
+    volunteer_signnow_link = None
+    if c.SIGNNOW_VOLUNTEER_TEMPLATE_ID and attendee.needs_volunteer_doc:
+        signnow_request = SignNowRequest(session=session, model=attendee)
+
+        if not signnow_request.error_message and signnow_request.document:
+            session.add(signnow_request.document)
+
+            volunteer_signnow_signed = signnow_request.document.signed
+            if not volunteer_signnow_signed:
+                volunteer_signnow_signed = signnow_request.get_doc_signed_timestamp()
+                if volunteer_signnow_signed:
+                    volunteer_signnow_signed = datetime.fromtimestamp(int(signnow_signed))
+                    signnow_request.document.signed = signnow_signed
+                    volunteer_signnow_link = ''
+                    signnow_request.document.link = volunteer_signnow_link
+
+            volunteer_signnow_last_emailed = signnow_request.document.last_emailed
+            volunteer_signnow_link = signnow_request.document.link
+            if not volunteer_signnow_link:
+                volunteer_signnow_link = signnow_request.create_signing_link()
+                if not signnow_request.error_message:
+                    signnow_request.document.link = volunteer_signnow_link
+            session.commit()
+    return volunteer_signnow_last_emailed, volunteer_signnow_signed, volunteer_signnow_link
 
 
 def load_attendee(session, params):
@@ -99,6 +127,12 @@ def save_attendee(session, attendee, params):
 
     if c.BADGE_PROMO_CODES_ENABLED and 'promo_code_code' in params:
         message = session.add_promo_code_to_attendee(attendee, params.get('promo_code_code'))
+
+    if c.SIGNNOW_VOLUNTEER_TEMPLATE_ID and attendee.needs_volunteer_doc:
+        signnow_request = SignNowRequest(session=session, model=attendee,
+                                         ident="volunteer_onboarding", create_if_none=True)
+        if not signnow_request.error_message and signnow_request.document and signnow_request.document.is_new:
+            session.add(signnow_request.document)
 
     return message
 
@@ -269,6 +303,9 @@ class Root:
         """
         attendee = load_attendee(session, params)
 
+        if attendee.is_new and not c.CURRENT_ADMIN.can_create_badges:
+            raise HTTPRedirect('../accounts/homepage?message={}', "You do not have permission to create badges.")
+
         reg_station_id = cherrypy.session.get('reg_station', '')
         workstation_assignment = session.query(WorkstationAssignment
                                                ).filter_by(reg_station_id=reg_station_id or -1).first()
@@ -323,6 +360,9 @@ class Root:
                             message,
                             '{} {}'.format(attendee.first_name, attendee.last_name
                                            ) if c.AT_THE_CON or c.BADGE_PICKUP_ENABLED else '')
+
+        volunteer_signnow_last_emailed, volunteer_signnow_signed, volunteer_signnow_link = check_volunteering_doc(session, attendee)
+
         receipt = session.get_receipt_by_model(attendee)
         session.commit()
         forms = load_forms(params, attendee, ['PersonalInfo', 'AdminBadgeExtras', 'AdminConsents', 'AdminStaffingInfo',
@@ -346,6 +386,9 @@ class Root:
             'reg_station_id': reg_station_id,
             'workstation_assignment': workstation_assignment,
             'receipt': receipt,
+            'volunteer_signnow_last_emailed': volunteer_signnow_last_emailed,
+            'volunteer_signnow_signed': volunteer_signnow_signed,
+            'volunteer_signnow_link': volunteer_signnow_link,
         }  # noqa: E711
 
     @ajax
@@ -697,8 +740,10 @@ class Root:
         return {
             'attendee':  attendee,
             'emails': session.query(Email).filter(Email.fk_id == id).order_by(Email.generated).all(),
-            'other_emails': session.query(Email).filter(Email.to.icontains(attendee.email),
-                                                        Email.fk_id != id).order_by(Email.generated).all(),
+
+            'other_emails': [] if not attendee.email else session.query(Email).filter(
+                Email.to.icontains(attendee.email), or_(Email.fk_id != id, Email.fk_id == None)  # noqa: E711
+            ).order_by(Email.generated).all(),
         }
 
     def delete(self, session, id, return_to='index?', return_msg=False, **params):
@@ -726,6 +771,10 @@ class Root:
                 session.add(replacement_attendee)
                 session.delete_from_group(attendee, attendee.group)
                 message = 'Attendee deleted, but this badge is still available to be assigned to someone else in the same group.'
+        elif not c.CURRENT_ADMIN.can_delete_badges:
+            message = 'You do not have permission to delete badges.'
+            if return_msg:
+                return False, message
         else:
             session.delete(attendee)
             message = 'Attendee deleted'
@@ -828,11 +877,10 @@ class Root:
             if print_id and attendee.age_now_or_at_con < 18 and (not minor_printer_id or printer_id == minor_printer_id):
                 minor_check_badges = True
             elif print_id:
+                attendee.check_in()
                 attendee_names_list.append(attendee.full_name)
                 session.add_to_print_queue(attendee, printer_id,
                                            cherrypy.session.get('reg_station'))
-
-                attendee.check_in()
                 checked_in[attendee.id] = {
                     'badge':      attendee.badge,
                     'paid':       attendee.paid_label,
@@ -889,13 +937,12 @@ class Root:
         checked_in = {}
 
         for attendee in attendees:
-            _, errors = session.add_to_print_queue(attendee, printer_id,
-                                                   cherrypy.session.get('reg_station'))
-            if errors and not pickup_group_id:
-                return {'success': False, 'message': "<br>".join(errors)}
-            elif errors:
+            _, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
+            if message and not pickup_group_id:
+                return {'success': False, 'message': message}
+            elif message:
                 printer_messages.append(f"There was a problem with printing {attendee.full_name}'s "
-                                        f"badge: {' '.join(errors)}")
+                                        f"badge: {message}")
             else:
                 attendee.check_in()
                 checked_in[attendee.id] = {
@@ -904,6 +951,8 @@ class Root:
                     'age_group':  attendee.age_group_conf['desc'],
                     'checked_in': attendee.checked_in and hour_day_format(attendee.checked_in),
                 }
+                session.add_to_print_queue(attendee, printer_id,
+                                           cherrypy.session.get('reg_station'))
                 session.commit()
                 attendee_names_list.append(attendee.full_name)
 
@@ -1456,6 +1505,8 @@ class Root:
             model = ReportTracking
         elif tracking_type == 'pageview':
             model = PageViewTracking
+        elif tracking_type == 'access':
+            model = AccessTracking
         elif tracking_type == 'action':
             model = Tracking
 
@@ -1466,8 +1517,9 @@ class Root:
             feed = feed.filter_by(who=who)
         if what:
             like = '%' + what + '%'  # SQLAlchemy 2.0 introduces icontains
-            or_filters = [model.page.ilike(like)]
-            if tracking_type != 'report':
+            if tracking_type != 'access':
+                or_filters = [model.page.ilike(like)]
+            if tracking_type not in ['access', 'report']:
                 or_filters.append(model.which.ilike(like))
             if tracking_type == 'action':
                 or_filters.append(model.data.ilike(like))
@@ -1592,6 +1644,9 @@ class Root:
     def attendee_form(self, session, message='', tab_view=None, **params):
         attendee = load_attendee(session, params)
 
+        if attendee.is_new and not c.CURRENT_ADMIN.can_create_badges:
+            return "<div id='attendeeData' style='padding: 10px;'> You do not have permission to create badges.</div>"
+
         forms = load_forms(params, attendee, ['PersonalInfo', 'AdminBadgeExtras', 'AdminConsents', 'AdminStaffingInfo',
                                               'AdminBadgeFlags', 'BadgeAdminNotes', 'OtherInfo'])
 
@@ -1618,13 +1673,14 @@ class Root:
 
         return {
             'attendee': attendee,
-            'changes': session.query(Tracking).filter(
-                or_(and_(Tracking.links.like('%attendee({})%'.format(id)),
-                         Tracking.model == 'Attendee', Tracking.fk_id == id))).order_by(Tracking.when).all(),
+            # Not the links search the full History page runs: that scans the whole tracking table
+            'changes': session.query(Tracking).filter(Tracking.model == 'Attendee', Tracking.fk_id == id
+                                                      ).order_by(Tracking.when).all(),
+            'full_history_url': '../registration/history?id={}'.format(id),
             'pageviews': session.query(PageViewTracking).filter(PageViewTracking.which == repr(attendee)
                                                                 ).order_by(PageViewTracking.when).all(),
         }
-    
+
     @log_pageview
     @attendee_view
     def attendee_emails(self, session, id, **params):
@@ -1634,8 +1690,6 @@ class Root:
             'attendee': attendee,
             'emails': session.query(Email).filter(Email.model == 'Attendee',
                                                   Email.fk_id == id).order_by(Email.generated).all(),
-            'other_emails': session.query(Email).filter(Email.to.icontains(attendee.email),
-                                                        Email.fk_id != id).order_by(Email.generated).all(),
         }
 
     @attendee_view
@@ -1681,8 +1735,10 @@ class Root:
     @attendee_view
     def update_attendee(self, session, message='', success=False, **params):
         attendee = load_attendee(session, params)
+        if attendee.is_new and not c.CURRENT_ADMIN.can_create_badges:
+            message = "You do not have permission to create badges."
 
-        if cherrypy.request.method == 'POST':
+        if cherrypy.request.method == 'POST' and not message:
             message = save_attendee(session, attendee, params)
 
         if not message:
