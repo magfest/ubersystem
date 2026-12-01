@@ -575,7 +575,7 @@ def _max_room_capacity_for_group(session, application):
     return max(0, max(capacities) - 1)
 
 
-def _disband_room_group(session, application):
+def _disband_room_group(session, application, commit=True):
     old_room_group_name = application.room_group_name
     application.room_group_name = ''
     application.invite_code = ''
@@ -583,14 +583,35 @@ def _disband_room_group(session, application):
     for member in list(application.group_members):
         member = _reset_group_member(member)
         session.add(member)
-        session.commit()
+        if commit:
+            session.commit()
         EmailService.queue_email(
             session, 'hotel_lottery_group_removed', member,
             subject=f'{c.EVENT_NAME} Lottery {c.HOTEL_LOTTERY_GROUP_TERM} "{old_room_group_name}" Disbanded',
             data={
             'parent': application, 'old_room_group_name': old_room_group_name})
-    
-    session.commit()
+
+    application.release_invites(session)
+    if commit:
+        session.commit()
+
+
+def delete_transferred_entry(session, application):
+    """Delete a transferred badge's lottery entry, disbanding or leaving its group first."""
+    leader = application.parent_application
+    if application.room_group_name:
+        _disband_room_group(session, application, commit=False)
+    else:
+        application.release_invites(session)
+        for member in list(application.group_members):
+            session.add(_reset_group_member(member))
+
+    if leader:
+        EmailService.queue_email(
+            session, 'hotel_lottery_group_member_left', leader,
+            subject=f'{application.attendee.first_name} has left your {c.EVENT_NAME} Lottery {c.HOTEL_LOTTERY_GROUP_TERM}',
+            data={'member_name': application.attendee.full_name})
+    session.delete(application)
 
 
 def _reset_group_member(application):
@@ -1609,6 +1630,7 @@ class Root:
         if was_room_group:
             _disband_room_group(session, application)
 
+        application.release_invites(session)
         _clear_application(application)
 
         if old_room_group:
@@ -2126,9 +2148,10 @@ class Root:
             raise HTTPRedirect('index?id={}&message={}', application.id,
                                f"You cannot leave your {c.HOTEL_LOTTERY_GROUP_TERM.lower()} at this time.")
 
-        # Once a guest has accepted into a group, only the group leader
-        # can remove them. Guests can't self-decline.
-        if application.parent_application and application.invite_status == c.INVITE_ACCEPTED:
+        # While the leader can still edit their entry, only the leader can remove an accepted guest.
+        # Once the leader's entry is locked, usually because the group won a room, the guest may leave on their own.
+        if application.parent_application and application.invite_status == c.INVITE_ACCEPTED \
+                and not application.parent_application.locked:
             raise HTTPRedirect(
                 'index?id={}&message={}', application.id,
                 "Please contact your {} leader to be removed from this room.".format(

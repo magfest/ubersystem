@@ -30,6 +30,7 @@ from uber.models import Attendee, AttendeeAccount, Attraction, BadgePickupGroup,
 from uber.utils import add_opt, remove_opt, check, localized_now, normalize_email, normalize_email_legacy, valid_email, \
     valid_password, SignNowRequest, validate_model, create_new_hash, get_age_conf_from_birthday, get_age_from_birthday, RegistrationCode
 from uber.payments import PreregCart, TransactionRequest, ReceiptManager, RefundRequest
+from uber.site_sections.hotel_lottery import delete_transferred_entry
 from uber.tasks.redis import check_task_progress
 
 log = logging.getLogger(__name__)
@@ -2161,7 +2162,7 @@ class Root:
         transfer_badge.badge_status = c.NEW_STATUS
         transfer_badge.append_admin_note(f"Automatic transfer from attendee {old.id}.")
         if old.lottery_application:
-            session.delete(old.lottery_application)
+            delete_transferred_entry(session, old.lottery_application)
 
         EmailService.queue_email(session, 'code_badge_transfer_new_badge', to=transfer_badge.email_to_address,
                                  data={'transferee_code': transfer_badge.transfer_code, 'transferer_code': old.transfer_code,
@@ -2256,7 +2257,7 @@ class Root:
                 attendee.admin_notes = f"Automatic transfer from attendee {old.id}"
 
                 if old.lottery_application:
-                    session.delete(old.lottery_application)
+                    delete_transferred_entry(session, old.lottery_application)
 
                 EmailService.queue_email(session, 'link_badge_transfer', to=attendee.email_to_address,
                                          data={'new': attendee, 'old': old, 'include_link': True,
