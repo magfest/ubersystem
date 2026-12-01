@@ -1,10 +1,9 @@
 """Shared hotel confirmation/cancellation file import.
 
 Used by both the uber-vault hotel portal (uber.api.HotelLookup.import_confirmation_file)
-and the hotel lottery admin upload. Parses a CSV or XLSX of confirmation and/or
-cancellation numbers, applies them to room assignments keyed by confirmation_num,
-and retains the raw uploaded file (on disk under UPLOADED_FILES_DIR) for later
-debugging so odd hotel formats can be fixed after the fact.
+and the hotel lottery admin upload. Retains the raw CSV or XLSX (on disk under
+UPLOADED_FILES_DIR) and holds it for review; numbers reach room assignments
+only when an admin applies them.
 """
 import csv
 import io
@@ -171,15 +170,18 @@ def _store_file(session, raw, filename, content_type, hotel, source, uploaded_by
     return record
 
 
-def _apply_with_template(session, record, raw, filename, template, hotel):
+# Fields that identify the booking rather than change what was booked.
+AUTO_FIELDS = ('assignment.hotel_confirmation_number',
+               'assignment.cancellation_confirmation_number')
+
+
+def _read_with_template(session, record, raw, filename, template, hotel):
     """Template-driven half of import_confirmation_file.
 
-    Auto-applies confirmation and cancellation numbers to unambiguously
-    matched rows only; every other differing field is left for the review
-    page. Match counts land on the HotelImportFile record.
+    Counts how the rows match and writes nothing: the upload waits for
+    review, where apply_fields writes values on demand.
     """
     from uber.hotel import mapping
-    from uber.models.hotel import HotelExportLog
 
     _fieldnames, source_rows, error = mapping.parse_with_template(raw, filename, template)
     if error:
@@ -188,40 +190,61 @@ def _apply_with_template(session, record, raw, filename, template, hotel):
         return {'updated': 0, 'unchanged': 0, 'changes': [], 'error': error,
                 'record': record}
 
-    # The only fields safe to write without review: they identify the
-    # booking rather than changing what was booked.
-    auto_fields = ('assignment.hotel_confirmation_number',
-                   'assignment.cancellation_confirmation_number')
-
-    # The change feed records no link back to this file, so bracket the
-    # writes: everything tracked inside this window is this import's
-    # doing (see uber.hotel.exports.import_changes).
-    record.applied_from = datetime.now(UTC)
-
-    updated = 0
-    unchanged = 0
-    changes = []
     counts = {'matched': 0, 'ambiguous': 0, 'unmatched': 0}
-    hotels_imported = set()
     hotel_id = str(hotel.id) if hotel else None
     for source in source_rows:
         mapped = mapping.apply_maps(source, template)
-        assignments, status, via = mapping.match_row_detail(session, mapped, hotel_id=hotel_id)
+        _assignments, status, _via = mapping.match_row_detail(session, mapped, hotel_id=hotel_id)
         counts[status] += 1
-        if status != 'matched':
-            continue
 
-        row_present = any((mapped.get(key) or '').strip() for key in auto_fields)
+    record.matched_count = counts['matched']
+    record.ambiguous_count = counts['ambiguous']
+    record.unmatched_count = counts['unmatched']
+    record.note = 'Waiting for review'
+    session.flush()
+
+    return {'updated': 0, 'unchanged': 0, 'changes': [], 'error': None,
+            'record': record, 'counts': counts}
+
+
+def apply_fields(session, record, keys=AUTO_FIELDS):
+    """Write the chosen fields of an upload's matched rows onto their
+    bookings. A row matched to several rooms only ever gets its numbers.
+    Flushes, never commits. Returns {updated, unchanged, failed, changes}.
+    """
+    from uber.hotel import mapping
+    from uber.models.hotel import HotelExportLog, RoomAssignment
+
+    keys = [key for key in keys if key in mapping.BULK_KEYS]
+    rows = [row for row in mapping.full_parsed_rows(session, record)
+            if row.get('status') == 'matched']
+    ids = {aid for row in rows for aid in row.get('assignment_ids', [])}
+    by_id = {str(ra.id): ra for ra in session.query(RoomAssignment).filter(
+        RoomAssignment.id.in_(ids)).all()} if ids else {}
+
+    # The change feed records no link back to this file, so bracket the
+    # writes (see uber.hotel.exports.import_changes).
+    applied_from = datetime.now(UTC)
+
+    updated = 0
+    unchanged = 0
+    failed = 0
+    changes = []
+    hotels_imported = set()
+    for row in rows:
+        mapped = row.get('mapped') or {}
+        assignments = [by_id[i] for i in row.get('assignment_ids', []) if i in by_id]
+        row_keys = keys if len(assignments) == 1 else [k for k in keys if k in AUTO_FIELDS]
+        row_present = any((mapped.get(key) or '').strip() for key in row_keys)
         row_changed = False
         for ra in assignments:
             previous = ra.hotel_confirmation_number or ''
-            diff = mapping.diff_row(ra, mapped, via=via)
-            for entry in diff:
-                if entry['key'] not in auto_fields or not entry['changed']:
+            for entry in mapping.diff_row(ra, mapped, via=row.get('via', '')):
+                if entry['key'] not in row_keys or not entry['changed']:
                     continue
-                ok, _msg = mapping.sync_value(session, ra, entry['key'],
-                                              entry['imported'])
+                ok, _msg = mapping.sync_value(session, ra, entry['key'], entry['imported'])
                 if not ok:
+                    failed += 1
                     continue
                 row_changed = True
                 changes.append({'field': entry['key'], 'old': entry['current'],
@@ -234,125 +257,38 @@ def _apply_with_template(session, record, raw, filename, template, hotel):
             unchanged += 0 if row_changed else 1
 
     session.flush()  # emit the row updates before closing the window
+    record.applied_from = record.applied_from or applied_from
     record.applied_to = datetime.now(UTC)
-    record.updated_count = updated
+    record.updated_count = (record.updated_count or 0) + updated
     record.unchanged_count = unchanged
-    record.matched_count = counts['matched']
-    record.ambiguous_count = counts['ambiguous']
-    record.unmatched_count = counts['unmatched']
     record.note = f"{updated} updated, {unchanged} unchanged"
+    session.add(record)
 
     for hotel_id in hotels_imported:
         session.add(HotelExportLog(
             hotel_id=hotel_id, export_type='confirmation_import', record_count=updated))
     session.flush()
 
-    return {'updated': updated, 'unchanged': unchanged, 'changes': changes,
-            'error': None, 'record': record, 'counts': counts}
+    return {'updated': updated, 'unchanged': unchanged, 'failed': failed,
+            'changes': changes}
 
 
 def import_confirmation_file(session, raw, filename, hotel=None, source='',
                              uploaded_by='', content_type='', template=None):
-    """Store the raw file, then apply confirmation/cancellation numbers.
-
-    With a `template` (an ImportMappingTemplate or the built-in format), rows
-    are mapped and matched through uber.hotel.mapping and confirmation and
-    cancellation numbers are auto-applied for unambiguous matches only; all
-    other differing fields are left for the review page.
-
-    Without a template, recognized columns are (case-insensitive, spaces
-    treated as underscores):
-      - confirmation_num (required key; identifies the attendee booking)
-      - hotel_confirmation_number (optional)
-      - hotel_cancellation_number (optional)
-
-    Whichever hotel-number columns are present are applied, keyed by
-    confirmation_num. Unknown columns are ignored, empty cells leave existing
-    values alone, and rows that don't match a booking are skipped. The file is
-    retained even when parsing fails. Returns {updated, unchanged, changes,
-    error}.
+    """Store the raw file and count how its rows match. Writes nothing to
+    bookings: every upload waits for the review page (see
+    apply_fields). A file no format recognizes is retained
+    too, for an admin to pick a format. Returns {updated, unchanged, changes,
+    error, record}.
     """
-    from uber.models import LotteryApplication
-    from uber.models.hotel import RoomAssignment, HotelExportLog
-
     record = _store_file(session, raw, filename, content_type, hotel, source, uploaded_by)
 
-    if template is not None:
-        return _apply_with_template(session, record, raw, filename, template, hotel)
-
-    rows, error = parse_confirmation_rows(raw, filename)
-    if error:
-        record.note = error
+    if template is None:
+        record.note = 'No format recognized'
         session.flush()
-        return {'updated': 0, 'unchanged': 0, 'changes': [], 'error': error,
+        return {'updated': 0, 'unchanged': 0, 'changes': [], 'error': None,
                 'record': record}
-
-    # (file column, RoomAssignment attribute)
-    fields = [('hotel_confirmation_number', 'hotel_confirmation_number'),
-              ('hotel_cancellation_number', 'cancellation_confirmation_number')]
-
-    # The change feed records no link back to this file, so bracket the
-    # writes: everything tracked inside this window is this import's
-    # doing (see uber.hotel.exports.import_changes).
-    record.applied_from = datetime.now(UTC)
-
-    updated = 0
-    unchanged = 0
-    changes = []
-    hotels_imported = set()
-    for row in rows:
-        conf_num = (row.get('confirmation_num') or '').strip()
-        if not conf_num:
-            continue
-        app = session.query(LotteryApplication).filter(
-            LotteryApplication.confirmation_num == conf_num).one_or_none()
-        ras = session.query(RoomAssignment).filter_by(
-            lottery_application_id=app.id).all() if app else []
-        if not ras:
-            continue  # no matching booking; skip the row
-
-        previous = {ra.id: ra.hotel_confirmation_number or '' for ra in ras}
-        row_present = False
-        row_changed = False
-        for col, attr in fields:
-            if col not in row:
-                continue
-            new_val = (row.get(col) or '').strip()
-            if not new_val:
-                continue  # empty cell: don't clear an existing value
-            row_present = True
-            old_val = getattr(ras[0], attr) or ''
-            field_changed = False
-            for ra in ras:
-                if (getattr(ra, attr) or '') != new_val:
-                    setattr(ra, attr, new_val)
-                    session.add(ra)
-                    field_changed = True
-                    if ra.inventory and ra.inventory.hotel_id:
-                        hotels_imported.add(str(ra.inventory.hotel_id))
-            if field_changed:
-                row_changed = True
-                changes.append({'confirmation_num': conf_num, 'field': col,
-                                'old': old_val, 'new': new_val})
-        for ra in ras:
-            queue_confirmation_updated_email(session, ra, previous[ra.id])
-        if row_present:
-            updated += 1 if row_changed else 0
-            unchanged += 0 if row_changed else 1
-
-    session.flush()  # emit the row updates before closing the window
-    record.applied_to = datetime.now(UTC)
-    record.updated_count = updated
-    record.unchanged_count = unchanged
-    record.note = f"{updated} updated, {unchanged} unchanged"
-
-    for hotel_id in hotels_imported:
-        session.add(HotelExportLog(
-            hotel_id=hotel_id, export_type='confirmation_import', record_count=updated))
-    session.flush()
-
-    return {'updated': updated, 'unchanged': unchanged, 'changes': changes,
-            'error': None, 'record': record}
+    return _read_with_template(session, record, raw, filename, template, hotel)
 
 
 def match_assignments(session, app_id='', conf=''):

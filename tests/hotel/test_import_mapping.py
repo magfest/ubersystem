@@ -70,9 +70,12 @@ def test_the_sample_format_is_detected(session):
 
 
 def test_an_unknown_layout_detects_nothing(session):
-    """Falling through to None keeps the older confirmation-number import
-    working for files nothing recognizes."""
     assert mapping.detect_template(session, ['wibble', 'wobble']) is None
+
+
+def test_a_bare_number_list_is_detected(session):
+    template = mapping.detect_template(session, ['confirmation_num', 'hotel_confirmation_number'])
+    assert template.name == 'Confirmation number list'
 
 
 ROOM_LIST_HEADERS = ['Last Name', 'First Name', 'Email', 'Check-In', 'Checkout',
@@ -239,7 +242,8 @@ def test_diff_reports_only_real_differences(session, no_cherrypy_session):
         'assignment.assigned_check_out_date': '2027-01-11',
     })
     by_key = {d['key']: d for d in diff}
-    assert by_key['attendee.email']['changed'] is False
+    # Guest email only identifies the booking; it is never offered as a change.
+    assert 'attendee.email' not in by_key
     assert by_key['assignment.assigned_check_out_date']['changed'] is True
 
 
@@ -251,11 +255,45 @@ def test_sync_writes_the_imported_value(session, no_cherrypy_session):
     assert ra.assigned_check_out_date == date(2027, 1, 12)
 
 
-def test_sync_refuses_a_match_only_field(session, no_cherrypy_session):
-    ra = _booking(session)
-    ok, message = mapping.sync_value(session, ra, 'match.room_type', 'Deluxe')
+def test_sync_refuses_guest_email(session, no_cherrypy_session):
+    ra = _booking(session, email='keep@example.com')
+    ok, message = mapping.sync_value(session, ra, 'attendee.email', 'other@example.com')
     assert not ok
     assert 'cannot be synced' in message
+    assert ra.attendee.email == 'keep@example.com'
+
+
+def test_room_type_moves_the_booking_to_that_block(session, no_cherrypy_session):
+    ra = _booking(session, type_name='Deluxe King')
+    hotel_id = ra.inventory.hotel_id
+    from uber.models.hotel import LotteryHotel
+    suite = make_inventory(session, session.query(LotteryHotel).get(hotel_id),
+                           room_type=make_room_type(session, name='Harbor Suite'))
+    session.flush()
+
+    # The loose match that narrows candidates is not a change.
+    assert not mapping.diff_row(ra, {'match.room_type': 'king'})[0]['changed']
+    assert mapping.diff_row(ra, {'match.room_type': 'Harbor Suite'})[0]['changed']
+
+    ok, message = mapping.sync_value(session, ra, 'match.room_type', 'No Such Room')
+    assert not ok and 'No room block' in message
+    ok, _message = mapping.sync_value(session, ra, 'match.room_type', 'harbor suite')
+    assert ok and ra.inventory_id == suite.id
+
+
+def test_bulk_apply_writes_only_the_chosen_fields(session, no_cherrypy_session):
+    from uber.hotel.imports import apply_fields
+
+    ra = _booking(session, email='bulk@example.com')
+    raw = _room_list_csv([{'email': 'bulk@example.com', 'acknowledgement_number': 'BULK1',
+                           'check-in': '2027-01-06', 'checkout': '2027-01-11'}])
+    record = _upload_for_review(session, raw)['record']
+
+    result = apply_fields(session, record, ['assignment.assigned_check_out_date', 'attendee.email'])
+    assert result['updated'] == 1
+    assert ra.assigned_check_out_date == date(2027, 1, 11)
+    assert ra.assigned_check_in_date == date(2027, 1, 7)
+    assert not ra.hotel_confirmation_number
 
 
 def test_sync_rejects_an_unreadable_date(session, no_cherrypy_session):
@@ -350,10 +388,20 @@ def _room_list_csv(rows):
     return buf.getvalue().encode('utf-8')
 
 
-def test_template_import_auto_applies_confirmation_numbers(session, no_cherrypy_session):
-    """An unambiguous match gets its acknowledgement number applied at
-    upload; everything else is left for review."""
+def _upload_for_review(session, raw, filename='list.csv', hotel=None):
     from uber.hotel.imports import import_confirmation_file
+
+    template = mapping.detect_upload_template(session, raw, filename, hotel=hotel)
+    result = import_confirmation_file(session, raw, filename, hotel=hotel, template=template)
+    mapping.prepare_import_review(session, result['record'], raw, filename, template=template)
+    session.flush()
+    return result
+
+
+def test_template_import_writes_nothing_until_reviewed(session, no_cherrypy_session):
+    """An upload waits for review untouched; applying it writes only the
+    confirmation numbers of unambiguous matches."""
+    from uber.hotel.imports import apply_fields
 
     ra = _booking(session, email='auto@example.com')
     raw = _room_list_csv([
@@ -362,18 +410,47 @@ def test_template_import_auto_applies_confirmation_numbers(session, no_cherrypy_
         {'email': 'nobody@example.com', 'acknowledgement_number': 'MISSED'},
     ])
 
-    result = import_confirmation_file(session, raw, 'list.csv',
-                                      template=mapping.builtin_template())
-    assert result['error'] is None
-    assert ra.hotel_confirmation_number == 'NEWACK'
-    # The differing checkout date is not auto-applied.
-    assert ra.assigned_check_out_date == date(2027, 1, 10)
-
+    result = _upload_for_review(session, raw)
+    assert result['error'] is None and result['updated'] == 0
     record = result['record']
+    assert not ra.hotel_confirmation_number
     assert record.matched_count == 1
     assert record.unmatched_count == 1
+    assert record.effective_status == 'pending'
+    assert record.applied_from is None and record.applied_to is None
+
+    applied = apply_fields(session, record)
+    assert applied['updated'] == 1
+    assert ra.hotel_confirmation_number == 'NEWACK'
+    # The differing checkout date still needs its own sync.
+    assert ra.assigned_check_out_date == date(2027, 1, 10)
     assert record.updated_count == 1
     assert record.applied_from is not None and record.applied_to is not None
+    assert record.effective_status == 'pending'
+
+    assert apply_fields(session, record)['updated'] == 0
+
+
+def test_an_unrecognized_file_is_held_and_can_be_read_with_a_chosen_format(session, no_cherrypy_session):
+    from uber.models.hotel import ImportMappingTemplate
+
+    ra = _booking(session, email='odd@example.com')
+    raw = b'Guest Mail,Conf\nodd@example.com,ODD1\n'
+
+    record = _upload_for_review(session, raw, 'odd.csv')['record']
+    assert record.effective_status == 'pending'
+    assert not record.parsed_rows and not ra.hotel_confirmation_number
+
+    template = ImportMappingTemplate(
+        name='Odd hotel', column_map={
+            'guest_mail': 'match.email', 'conf': 'assignment.hotel_confirmation_number'})
+    session.add(template)
+    session.flush()
+    review = mapping.prepare_import_review(session, record, raw, 'odd.csv', template=template)
+    assert review['counts']['matched'] == 1
+    assert record.template_id == template.id
+    assert [row['assignment_ids'] for row in record.parsed_rows] == [[str(ra.id)]]
+    assert not ra.hotel_confirmation_number
 
 
 def test_stored_rows_are_capped_and_reread_from_disk(session, no_cherrypy_session,
@@ -412,7 +489,7 @@ def test_header_map_round_trips(session):
 
 
 def test_hotel_supplied_values_are_not_changes_the_hotel_has_yet_to_see(session, no_cherrypy_session):
-    from uber.hotel.imports import apply_cancellation_rows, apply_confirmation_rows, import_confirmation_file
+    from uber.hotel.imports import apply_cancellation_rows, apply_fields, apply_confirmation_rows
 
     def unstamped(email):
         ra = _booking(session, email=email)
@@ -428,7 +505,7 @@ def test_hotel_supplied_values_are_not_changes_the_hotel_has_yet_to_see(session,
     assert confirmed.last_modified_at is None
 
     raw = _room_list_csv([{'email': 'templated@example.com', 'acknowledgement_number': 'ACK1'}])
-    import_confirmation_file(session, raw, 'list.csv', template=mapping.builtin_template())
+    apply_fields(session, _upload_for_review(session, raw)['record'])
     mapping.sync_value(session, synced, 'assignment.assigned_check_out_date', '2027-01-12')
     apply_confirmation_rows(session, [{'confirmation_num': 'LOTTERY1', 'new_confirmation_num': 'ACK2'}])
     assert templated.hotel_confirmation_number == 'ACK1' and confirmed.hotel_confirmation_number == 'ACK2'
@@ -499,13 +576,13 @@ def email_fixtures(session, monkeypatch):
 
 
 def test_hotel_upload_emails_the_confirmation_number(session, no_cherrypy_session, email_fixtures):
-    from uber.hotel.imports import apply_confirmation_rows, import_confirmation_file
+    from uber.hotel.imports import apply_fields, apply_confirmation_rows
 
     hotel = make_hotel(session, name='Harbor Hotel')
     ra = _booking(session, email='auto@example.com', hotel=hotel)
     raw = _room_list_csv([{'email': 'auto@example.com', 'acknowledgement_number': 'ACK1'}])
 
-    import_confirmation_file(session, raw, 'list.csv', template=mapping.builtin_template())
+    apply_fields(session, _upload_for_review(session, raw)['record'])
     [email] = _confirmation_emails(session, ra)
     assert email.ident == 'hotel_lottery_confirmation_uploaded'
     assert email.to == 'auto@example.com'
@@ -515,7 +592,7 @@ def test_hotel_upload_emails_the_confirmation_number(session, no_cherrypy_sessio
         assert expected in email.body
 
     # The same file again changes nothing, so nobody is emailed twice.
-    import_confirmation_file(session, raw, 'list.csv', template=mapping.builtin_template())
+    apply_fields(session, _upload_for_review(session, raw)['record'])
     assert len(_confirmation_emails(session, ra)) == 1
 
     # A replacement number is an update, not a first upload.
@@ -528,7 +605,7 @@ def test_hotel_upload_emails_the_confirmation_number(session, no_cherrypy_sessio
 
 
 def test_plain_confirmation_file_emails_once_per_room(session, no_cherrypy_session, email_fixtures):
-    from uber.hotel.imports import import_confirmation_file
+    from uber.hotel.imports import apply_fields
 
     kept = _booking(session, email='kept@example.com')
     gone = _booking(session, email='gone@example.com')
@@ -541,7 +618,11 @@ def test_plain_confirmation_file_emails_once_per_room(session, no_cherrypy_sessi
     raw = (b'confirmation_num,hotel_confirmation_number,hotel_cancellation_number\n'
            b'KEPT1,ACK1,\n'
            b'GONE1,ACK2,X2\n')
-    import_confirmation_file(session, raw, 'numbers.csv')
+    record = _upload_for_review(session, raw, 'numbers.csv')['record']
+    assert record.matched_count == 2
+    assert not kept.hotel_confirmation_number and gone.status != c.CANCELLED
+    apply_fields(session, record)
+    assert kept.hotel_confirmation_number == 'ACK1'
 
     [email] = _confirmation_emails(session, kept)
     assert email.ident == 'hotel_lottery_confirmation_uploaded'
