@@ -647,15 +647,16 @@ def _apply_index_filters(session, applications, filters):
 
 def _reconfirm_pool(session, search_text, filters):
     """Entries a lottery run would consider (see build_eligible_applications),
-    narrowed by the index page's search and advanced filters. Roommates are
-    left out: they follow their leader's answer."""
+    plus those already asked and still on hold, narrowed by the index page's
+    search and advanced filters. Roommates are left out: they follow their
+    leader's answer."""
     applications = session.query(LotteryApplication)
     if search_text:
         results, _message = _search(session, search_text)
         applications = results if results is not None else applications.filter(sa.false())
     applications = _apply_index_filters(session, applications, filters)
     return applications.filter(
-        LotteryApplication.status == c.COMPLETE,
+        LotteryApplication.status.in_([c.COMPLETE, c.NEEDS_CONFIRMATION]),
         LotteryApplication.entry_type != c.GROUP_ENTRY,
         LotteryApplication.parent_application_id == None,  # noqa: E711
         LotteryApplication.attendee.has(Attendee.hotel_lottery_eligible == True),  # noqa: E712
@@ -773,7 +774,8 @@ class Root:
     def request_reconfirmation(self, session, search_text='', csrf_token=None, **params):
         """Move every eligible entry in the current index view to
         NEEDS_CONFIRMATION and email its entrant a link to confirm they still
-        want a room. Confirming (hotel_lottery.confirm_interest) restores COMPLETE."""
+        want a room. Confirming (hotel_lottery.confirm_interest) restores COMPLETE.
+        An entry already on hold is left as it is and only emailed again."""
         search_text = search_text.strip()
         filters = _parse_index_filters(params)
         if cherrypy.request.method != 'POST':
@@ -783,10 +785,13 @@ class Root:
         now = datetime.now(UTC)
         applications = _reconfirm_pool(session, search_text, filters).all()
         for app in applications:
-            app.status = c.NEEDS_CONFIRMATION
-            app.confirmation_requested_at = now
-            session.add(app)
-            EmailService.queue_email(session, 'hotel_lottery_confirm_interest', app)
+            waiting = app.status == c.NEEDS_CONFIRMATION
+            if not waiting:
+                app.status = c.NEEDS_CONFIRMATION
+                app.confirmation_requested_at = now
+                session.add(app)
+            # replace_unsent: a request still waiting to send is not doubled up.
+            EmailService.queue_email(session, 'hotel_lottery_confirm_interest', app, replace_unsent=waiting)
         session.commit()
         count = len(applications)
         raise HTTPRedirect(redirect_with_params(

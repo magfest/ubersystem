@@ -66,12 +66,23 @@ def test_reset_emails_eligible_entries_and_confirming_restores_them(session, sit
     assert complete.status == c.COMPLETE and not complete.reconfirmation_pending
     assert complete in build_eligible_applications(session, c.ROOM_ENTRY, 'attendee')
 
-    # A second request does not touch anyone still waiting to confirm.
+    # A second request leaves a waiting entry alone and does not double an unsent email.
     waiting = _entry(session)
     _call(Admin, 'request_reconfirmation', session)
+    requested_at = waiting.confirmation_requested_at
     _call(Admin, 'request_reconfirmation', session)
     assert _asked(session, waiting) == 1
-    assert _asked(session, complete) == 2
+    assert waiting.status == c.NEEDS_CONFIRMATION and waiting.confirmation_requested_at == requested_at
+    # The re-asked entry's unsent copies collapse to one as well.
+    assert _asked(session, complete) == 1
+
+    # Once the first request has gone out, asking again sends a fresh one.
+    for email in session.query(Email).filter_by(ident=IDENT, fk_id=waiting.id):
+        email.status = c.SENT
+    session.flush()
+    _call(Admin, 'request_reconfirmation', session, filter_status=str(c.NEEDS_CONFIRMATION))
+    assert _asked(session, waiting) == 2
+    assert waiting.status == c.NEEDS_CONFIRMATION and waiting.confirmation_requested_at == requested_at
 
 
 def test_filters_limit_which_entries_are_reset(session, sites):
