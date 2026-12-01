@@ -65,10 +65,9 @@ def _lock_message(ra):
 
 def _require_unlocked(ra, attendee_id='', card=False):
     """Redirect back to the room editor if the room is locked. Card details
-    (`card=True`) are only locked by an export, so a room can still be secured
-    before its card deadline."""
-    locked = ra.export_locked if card else ra.changes_locked
-    if locked:
+    (`card=True`) are never locked, so a room can still be secured before its
+    card deadline."""
+    if not card and ra.changes_locked:
         raise HTTPRedirect(_room_url(ra.id, attendee_id, message=_lock_message(ra)))
 
 
@@ -87,7 +86,7 @@ def room_action(func=None, *, allow='leader', allow_inactive=False, card=False):
 
     Handles what every such handler repeats by hand: bounce GETs back to
     the room page, check CSRF, resolve `assignment_id` to a RoomAssignment
-    (consistent "Room not found." redirect), refuse export-locked rooms,
+    (consistent "Room not found." redirect), refuse locked rooms,
     refuse rooms that are no longer live, and verify the acting viewer may
     touch the room at all. By default only the room leader (booker) or a
     Hotel Lottery Admin passes; `allow='occupant'` also admits current
@@ -280,7 +279,7 @@ def _secure_flow_assignment(session, assignment_id, *, token=None,
                             require_token=False):
     """Shared guard chain for the ajax card-capture endpoints
     (create_vault_session / save_card_token / secure_room_callback):
-    resolve the assignment, refuse export-locked and non-live rooms,
+    resolve the assignment, refuse non-live rooms,
     and (optionally) require a card token.
 
     Returns (assignment, error) where exactly one is None. The error is
@@ -292,9 +291,6 @@ def _secure_flow_assignment(session, assignment_id, *, token=None,
     # Same booker gate as the secure_room page; reported as not-found so the id isn't confirmed.
     if not ra or not ra.is_released or not _can_view_as_attendee(session, ra.attendee_id):
         return None, {'error': 'Assignment not found.'}
-    if ra.export_locked:
-        return None, {'error': 'This booking has been transferred to the hotel '
-                               'and the card on file cannot be changed here.'}
     if not ra.is_live:
         return None, {'error': 'This room is not in a state that can be secured.'}
     if require_token and not token:
@@ -372,8 +368,8 @@ def _render_room_detail(session, assignment_id, attendee_id, message):
         # Card-reuse candidates: the leader's other live rooms that
         # already have a card on file AND share this room's vault scope
         # (so the token is actually valid here). Only offered when this
-        # room still needs a card and isn't locked.
-        if ra.require_cc and not ra.export_locked:
+        # room takes a card.
+        if ra.require_cc:
             card_source_rooms = [
                 other for other in _card_reuse_sources(session, ra)
                 if other.is_live]
@@ -575,7 +571,7 @@ def _max_room_capacity_for_group(session, application):
     return max(0, max(capacities) - 1)
 
 
-def _disband_room_group(session, application):
+def _disband_room_group(session, application, commit=True):
     old_room_group_name = application.room_group_name
     application.room_group_name = ''
     application.invite_code = ''
@@ -583,14 +579,35 @@ def _disband_room_group(session, application):
     for member in list(application.group_members):
         member = _reset_group_member(member)
         session.add(member)
-        session.commit()
+        if commit:
+            session.commit()
         EmailService.queue_email(
             session, 'hotel_lottery_group_removed', member,
             subject=f'{c.EVENT_NAME} Lottery {c.HOTEL_LOTTERY_GROUP_TERM} "{old_room_group_name}" Disbanded',
             data={
             'parent': application, 'old_room_group_name': old_room_group_name})
-    
-    session.commit()
+
+    application.release_invites(session)
+    if commit:
+        session.commit()
+
+
+def delete_transferred_entry(session, application):
+    """Delete a transferred badge's lottery entry, disbanding or leaving its group first."""
+    leader = application.parent_application
+    if application.room_group_name:
+        _disband_room_group(session, application, commit=False)
+    else:
+        application.release_invites(session)
+        for member in list(application.group_members):
+            session.add(_reset_group_member(member))
+
+    if leader:
+        EmailService.queue_email(
+            session, 'hotel_lottery_group_member_left', leader,
+            subject=f'{application.attendee.first_name} has left your {c.EVENT_NAME} Lottery {c.HOTEL_LOTTERY_GROUP_TERM}',
+            data={'member_name': application.attendee.full_name})
+    session.delete(application)
 
 
 def _reset_group_member(application):
@@ -856,9 +873,6 @@ class Root:
                 or not source.is_released or not target.is_released:
             _fail('Assignment not found.')
 
-        if target.export_locked:
-            _fail('This booking has been transferred to the hotel and the '
-                  'card on file cannot be changed here.')
         if not source.cc_token:
             _fail('That room has no card on file to reuse.')
         # A vaulted token is only valid within its own vault scope, so
@@ -1243,7 +1257,7 @@ class Root:
 
     # Each section of the room editor (hotel name, rewards #, special
     # requests) submits to its own POST so the editor doesn't need a
-    # single mega-form. All gate on `export_locked` first.
+    # single mega-form. All gate on `changes_locked` first.
 
     @requires_account(Attendee)
     def save_hotel_name(self, session, attendee_id,
@@ -1609,6 +1623,7 @@ class Root:
         if was_room_group:
             _disband_room_group(session, application)
 
+        application.release_invites(session)
         _clear_application(application)
 
         if old_room_group:
@@ -2126,9 +2141,10 @@ class Root:
             raise HTTPRedirect('index?id={}&message={}', application.id,
                                f"You cannot leave your {c.HOTEL_LOTTERY_GROUP_TERM.lower()} at this time.")
 
-        # Once a guest has accepted into a group, only the group leader
-        # can remove them. Guests can't self-decline.
-        if application.parent_application and application.invite_status == c.INVITE_ACCEPTED:
+        # While the leader can still edit their entry, only the leader can remove an accepted guest.
+        # Once the leader's entry is locked, usually because the group won a room, the guest may leave on their own.
+        if application.parent_application and application.invite_status == c.INVITE_ACCEPTED \
+                and not application.parent_application.locked:
             raise HTTPRedirect(
                 'index?id={}&message={}', application.id,
                 "Please contact your {} leader to be removed from this room.".format(

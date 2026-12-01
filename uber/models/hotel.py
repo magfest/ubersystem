@@ -423,6 +423,16 @@ class LotteryApplication(MagModel, table=True):
             self.lottery_run_id = None
             session.add(self)
 
+    def release_invites(self, session):
+        """Unlink every room group invite this entry sent and cancel pending ones."""
+        invitees = session.query(LotteryApplication).filter(LotteryApplication.invited_by_id == self.id)
+        for invitee in invitees:
+            if invitee.invite_status == c.INVITE_PENDING:
+                invitee.invite_status = c.INVITE_CANCELLED
+                invitee.invite_token = ''
+            invitee.invited_by_id = None
+            session.add(invitee)
+
     @hybrid_property
     def holds_pending_award(self):
         """True while this entry has won rooms in a lottery run that hasn't
@@ -1261,8 +1271,9 @@ class RoomAssignment(MagModel, table=True):
 
     @property
     def changes_locked(self):
-        """Attendees and staff can view this room but not edit or cancel it."""
-        return self.export_locked or self.room_changes_locked or self.staff_managed
+        """Attendees and staff can view this room but not edit or cancel it.
+        An export alone does not lock a room: later exports carry the changes."""
+        return self.room_changes_locked or self.staff_managed
 
     @property
     def staff_managed(self):
