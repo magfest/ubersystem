@@ -32,6 +32,14 @@ def test_logged_in_ping_handler_checks_out_no_connection(monkeypatch):
     assert checkouts == []
 
 
+def test_ping_response_is_not_cached(monkeypatch):
+    monkeypatch.setattr(c, 'ATTENDEE_ACCOUNTS_ENABLED', True)
+    monkeypatch.setattr(cherrypy, 'session', {'attendee_account_id': 'account', 'csrf_token': 'token'},
+                        raising=False)
+    preregistration.Root().keepalive()
+    assert cherrypy.response.headers.get('Cache-Control') == 'no-store'
+
+
 def test_anonymous_ping_redirects(monkeypatch):
     monkeypatch.setattr(c, 'ATTENDEE_ACCOUNTS_ENABLED', True)
     monkeypatch.setattr(cherrypy, 'session', {}, raising=False)

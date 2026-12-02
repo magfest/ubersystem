@@ -103,7 +103,7 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
     x-text="countdown"></span>{% endmacro %}
 {% macro merch_login_expired(groups) %}
 {% for group in groups %}
-<div class="merch-login-expired d-none text-danger fw-bold" data-merch-group="{{ loop.index0 }}">Your login has expired. Log in again before {{ group.phrase }} to buy the {{ group.names|readable_join }}.</div>
+<div class="merch-login-expired d-none text-danger fw-bold" data-merch-group="{{ loop.index0 }}">Your login has expired. Reload this page, and log in again if asked, before {{ group.phrase }} to buy the {{ group.names|readable_join }}.</div>
 {% endfor %}
 {% endmacro %}
 {% if c.ADDONS_ENABLED %}

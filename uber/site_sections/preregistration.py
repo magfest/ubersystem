@@ -2749,6 +2749,12 @@ class Root:
 
         merch_error = ''
         if cherrypy.request.method == 'POST':
+            # populate_obj applies a locked field whose stored value is 0, so locked paid fields keep the held value.
+            badge_extras_locked = forms['badge_extras'].get_non_admin_locked_fields(attendee)
+            for name in ('amount_extra', 'extra_donation'):
+                if name in badge_extras_locked:
+                    forms['badge_extras'][name].data = getattr(attendee, name)
+
             merch_error = _merch_change_error(session, forms['badge_extras'], attendee)
             message = merch_error or message
             if receipt and not merch_error:
@@ -2930,6 +2936,7 @@ class Root:
         `session` argument; it would hold a pool connection per ping on top of that. Reading cherrypy.session extends
         its idle timeout; success needs its csrf_token, because the OIDC login can outlive it.
         """
+        cherrypy.response.headers['Cache-Control'] = 'no-store'
         return {'success': 'csrf_token' in cherrypy.session}
 
     @requires_account(Attendee)

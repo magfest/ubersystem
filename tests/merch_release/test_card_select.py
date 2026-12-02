@@ -1,3 +1,4 @@
+import re
 from types import SimpleNamespace
 
 from uber.config import c
@@ -25,6 +26,13 @@ def test_pending_card_renders_selectable_markup_under_overlay():
     assert 'Date.now() + 3600 * 1000' in html
     assert 'Opens Oct 20, 12:00 PM EDT' in html
     assert 'pe-none' in html
+
+
+def test_pending_card_keeps_its_details_link_clickable():
+    html = _render(PENDING)
+    card = re.search(r'<div class="card amount_extra_card[^"]*"', html).group(0)
+    assert 'pe-none' not in card
+    assert html.count("x-bind:class=\"{ 'pe-none': !open }\"") == 2
 
 
 def test_pending_card_is_not_keyboard_selectable():

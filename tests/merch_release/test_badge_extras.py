@@ -224,9 +224,9 @@ def test_note_countdown_reads_open_after_opening(session, bonus_pending):
 
 def test_expired_notice_per_opening(session, shirt_a_day_later):
     html = _render(make_attendee(session, amount_extra=0), upgrade_modal=True)
-    assert ('data-merch-group="0">Your login has expired. Log in again before '
+    assert ('data-merch-group="0">Your login has expired. Reload this page, and log in again if asked, before '
             f'{c.merch_opens_phrase(c.BONUS_START)} to buy the Bonus Pack.</div>') in html
-    assert ('data-merch-group="1">Your login has expired. Log in again before '
+    assert ('data-merch-group="1">Your login has expired. Reload this page, and log in again if asked, before '
             f'{c.merch_opens_phrase(shirt_a_day_later)} to buy the T-Shirt.</div>') in html
     script = _keepalive_script(html)
     assert 'data-merch-group' in script
@@ -235,7 +235,7 @@ def test_expired_notice_per_opening(session, shirt_a_day_later):
 
 def test_expired_notice_names_every_pack_in_a_group(session, four_packs_at_noon):
     html = _render(make_attendee(session, amount_extra=0), upgrade_modal=False)
-    assert ('data-merch-group="0">Your login has expired. Log in again before '
+    assert ('data-merch-group="0">Your login has expired. Reload this page, and log in again if asked, before '
             f'{c.merch_opens_phrase(c.BONUS_START)} to buy the T-Shirt, Supporter Pack, Bonus Pack, and Season Pass.'
             '</div>') in html
     assert 'data-merch-group="1"' not in html

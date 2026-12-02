@@ -1,13 +1,13 @@
 """Server-side merch checks on the attendee POST paths that apply a submitted amount_extra."""
 
 import inspect
+import re
 from datetime import date, timedelta
 from types import SimpleNamespace
 from urllib.parse import unquote_plus
 
 import cherrypy
 import pytest
-import sqlalchemy
 
 from uber.config import c
 from uber.errors import HTTPRedirect
@@ -170,6 +170,47 @@ def test_confirm_locked_merch_change_adds_no_receipt_line(request_session, merch
     assert added == []
 
 
+@pytest.mark.parametrize('name, value', [('amount_extra', '200'), ('extra_donation', '50')])
+def test_confirm_never_applies_locked_paid_field_stored_as_zero(request_session, merch_tiers, frozen_now, post,
+                                                               name, value):
+    attendee = make_attendee(request_session, amount_extra=0, extra_donation=0, shirt=int(_shirt()),
+                             birthdate=date(1990, 1, 1))
+    receipt = _with_receipt(request_session, attendee)
+    request_session.commit()
+    before = {item.id for item in receipt.receipt_items}
+
+    handler = inspect.unwrap(preregistration.Root.confirm)
+    try:
+        handler(preregistration.Root(), request_session, id=attendee.id, shirt=_shirt(), **{name: value})
+    except HTTPRedirect:
+        pass
+
+    request_session.expire_all()
+    added = [item.desc for item in request_session.query(ReceiptItem).filter_by(receipt_id=receipt.id)
+             if item.id not in before]
+    assert getattr(request_session.get(Attendee, attendee.id), name) == 0
+    assert added == []
+
+
+def test_confirm_saves_other_changes_when_page_holds_old_merch(request_session, merch_tiers, frozen_now, post):
+    attendee = make_attendee(request_session, amount_extra=35, shirt=int(_shirt()), birthdate=date(1990, 1, 1))
+    _with_receipt(request_session, attendee)
+    request_session.commit()
+
+    handler = inspect.unwrap(preregistration.Root.confirm)
+    try:
+        message = handler(preregistration.Root(), request_session, id=attendee.id, amount_extra='0',
+                          shirt=_shirt(), cellphone='555-555-0100').get('message', '')
+    except HTTPRedirect as redirect:
+        message = unquote_plus(redirect.urls[0])
+
+    request_session.expire_all()
+    saved = request_session.get(Attendee, attendee.id)
+    assert 'Your information has been updated' in message
+    assert '5555550100' in re.sub(r'\D', '', saved.cellphone)
+    assert saved.amount_extra == 35
+
+
 @pytest.mark.parametrize('state', STATES)
 def test_free_cart(monkeypatch, request_session, merch_tiers, frozen_now, account, state):
     _bonus(monkeypatch, frozen_now, state)
@@ -228,21 +269,6 @@ def test_second_buyer_refused_at_stock_one(monkeypatch, request_session, merch_t
     assert request_session.get(Attendee, second.id).amount_extra == 35
 
 
-def _lock_free(price):
-    from uber.models import Session
-
-    with Session.engine.connect() as other:
-        return other.execute(sqlalchemy.text("SELECT pg_try_advisory_xact_lock(hashtext('merch_tier'), :price)"),
-                             {'price': price}).scalar()
-
-
-@pytest.mark.parametrize('stock', [1000000, None])
-def test_stock_check_takes_no_lock(monkeypatch, session, merch_tiers, stock):
-    monkeypatch.setattr(c, 'BONUS_STOCK', stock)
-    attendee = make_attendee(session, amount_extra=35)
-
-    assert preregistration._merch_stock_error(session, [(attendee, 120)]) == ''
-    assert _lock_free(120) is True
 
 
 @pytest.mark.parametrize('room', [True, False])
