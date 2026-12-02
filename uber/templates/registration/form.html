@@ -59,6 +59,7 @@
         <div>
         <em>This person was last emailed their volunteer onboarding document at {{ volunteer_signnow_last_emailed|datetime_local }}.</em>
         <a class="btn btn-warning" href="../services/send_signnow_link?id={{ attendee.id }}&cls=Attendee&ident=volunteer_onboarding&return_to=../registration/form">Resend SignNow Link</a>
+        {% if volunteer_signnow_link %}<br/>If they can't see it, copy this link for them instead: <code style="user-select: all;">{{ volunteer_signnow_link }}{% endif %}</code>
         </div>
     {% elif c.SIGNNOW_VOLUNTEER_TEMPLATE_ID and attendee.needs_volunteer_doc %}
         <div class="text-end">
