@@ -37,9 +37,13 @@ def test_pending_card_is_not_keyboard_selectable():
     assert "if (this.getAttribute('aria-disabled') === 'true') { return false; }" in html
 
 
-def test_countdown_shows_days():
-    html = _render({120: {'seconds': 2 * 86400, 'label': 'Opens Oct 22, 12:00 PM EDT'}})
-    assert "(d == 1 ? ' day, ' : ' days, ')" in html
+def test_pending_overlay_shows_label_without_countdown():
+    html = _render(PENDING)
+    overlay = html[html.index('disabled-overlay'):html.index('Available now')]
+    assert 'Opens Oct 20, 12:00 PM EDT' in overlay
+    assert 'x-text' not in overlay
+    assert 'countdown' not in html
+    assert 'get open() { return this.now >= this.deadline }' in html
 
 
 def test_open_cards_have_no_countdown():

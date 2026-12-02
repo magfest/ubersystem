@@ -188,14 +188,7 @@
   <div class="card {{ target_field.name }}_card {{ text_class }}{% if disabled_card %} disabled-card bg-secondary text-white{% endif %}{% if pending %} pe-none{% endif %}" style="max-width: {% if opt.price != 0 %}1{% endif %}8rem;"
     {%- if pending %}
     x-data="{ deadline: Date.now() + {{ pending.seconds|int }} * 1000, now: Date.now(),
-              get open() { return this.now >= this.deadline },
-              get countdown() {
-                  let s = Math.max(0, Math.ceil((this.deadline - this.now) / 1000));
-                  let d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
-                  let sec = String(s % 60).padStart(2, '0');
-                  return 'Opens in ' + (d ? d + (d == 1 ? ' day, ' : ' days, ') : '')
-                      + (d || h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + sec;
-              } }"
+              get open() { return this.now >= this.deadline } }"
     x-init="let timer = setInterval(() => { now = Date.now(); if (open) clearInterval(timer); }, 1000)"
     x-bind:class="{ 'pe-none': !open }"
     {%- endif %}>
@@ -230,7 +223,7 @@
           {% if pending %}
           <div class="disabled-overlay position-absolute top-0 start-0 h-100 w-100" style="background: rgba(0,0,0,0.66)" x-show="!open">
             <span style="text-shadow: 0px 0px 7px rgba(0, 0, 0, 1);" class="text-center text-white position-absolute w-100 fw-bolder top-50 start-50 translate-middle">
-              {{ pending.label }}<br/><span x-text="countdown"></span>
+              {{ pending.label }}
             </span>
           </div>
           <div class="badge bg-success mt-2" x-show="open" style="display: none;">Available now</div>

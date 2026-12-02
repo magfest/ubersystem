@@ -1109,23 +1109,37 @@ class Config(_Overridable):
             }
         return pending
 
-    def merch_keepalive_schedule(self, seconds, rng=random):
-        """Return the badge page's keepalive plan, in milliseconds from render, or None when opening is too close.
+    def merch_pending_groups(self, pending_opts):
+        """Group merch_pending_opts by opening time, earliest first, with tier names in price order."""
+        groups = {}
+        for price, pending in sorted(pending_opts.items()):
+            group = groups.setdefault(pending['seconds'], {'names': [], 'seconds': pending['seconds'],
+                                                           'phrase': pending['phrase']})
+            group['names'].append(self.DONATION_TIERS[price])
+        return [groups[seconds] for seconds in sorted(groups)]
 
-        Pings every `gap` keep the CherryPy session and Keycloak refresh token alive. The final ping lands 60 to 240
-        seconds before opening, so the access token is fresh at release. Its jitter spreads the Keycloak refreshes.
+    def merch_keepalive_schedule(self, openings, rng=random):
+        """Return the badge page's keepalive plan, in milliseconds from render, or None when every opening is too close.
+
+        `openings` lists seconds from render, one per opening time. Pings every `gap` keep the CherryPy session and
+        OIDC refresh token alive until the last opening. One final ping lands 60 to 240 seconds before each
+        opening. It checks the login just before opening and refreshes it if the access token has expired. Its jitter
+        spreads those refreshes.
         """
         interval = self.MERCH_KEEPALIVE_MINUTES * 60 * 1000
-        final = int((seconds - rng.uniform(60, 240)) * 1000)
-        if final <= 0:
+        opens = sorted(seconds * 1000 for seconds in openings)
+        finals = sorted(final for final in (int(at - rng.uniform(60, 240) * 1000) for at in opens) if final > 0)
+        if not finals:
             return None
         # Browsers fire any setTimeout delay above 2^31-1 ms (24.8 days) at once.
         cap = 24 * 60 * 60 * 1000
         return {
             'gap': [min(int(interval * 0.8), cap), min(int(interval * 1.2), cap)],
-            'final': final,
+            'opens': opens,
+            'finals': finals,
             'cap': cap,
-            # Retries back off from 15 s, past CloudFront's 10 s error cache. The timeout outlasts its 30 s origin wait.
+            # Retries back off from 15 s, past the seconds a CDN may replay a cached 5xx.
+            # The timeout outlasts a 30 s CDN origin wait.
             'retry': 15_000,
             'retries': 3,
             'timeout': 40_000,

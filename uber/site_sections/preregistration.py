@@ -2926,9 +2926,9 @@ class Root:
     def keepalive(self):
         """Keep a badge page's login alive while a merch tier counts down, and report whether it can still submit.
 
-        With OIDC on, the OIDC tool runs two account queries per ping and may refresh Keycloak tokens. Do not add a
+        With OIDC on, the OIDC tool runs two account queries per ping and may refresh the OIDC tokens. Do not add a
         `session` argument; it would hold a pool connection per ping on top of that. Reading cherrypy.session extends
-        its idle timeout; success needs its csrf_token, because the Keycloak login can outlive it.
+        its idle timeout; success needs its csrf_token, because the OIDC login can outlive it.
         """
         return {'success': 'csrf_token' in cherrypy.session}
 

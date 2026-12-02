@@ -89,21 +89,40 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
 
 <div class="row g-3 mb-3">
 {% block add_ons %}
-{% macro merch_login_expired(pending_opts) %}
-{% set next_price = (pending_opts.items()|sort(attribute='1.seconds')|first)[0] %}
-<div class="merch-login-expired d-none text-danger fw-bold">Your login has expired. Log in again before {{ pending_opts[next_price].phrase }} to buy the {{ c.DONATION_TIERS[next_price] }}.</div>{% endmacro %}
+{% macro merch_opens(group) %}The {{ group.names|readable_join }} {{ "opens" if group.names|length == 1 else "open" }} at {{ group.phrase }}{% endmacro %}
+{% macro merch_countdown(seconds) %}<span x-data="{ deadline: Date.now() + {{ seconds|int }} * 1000, now: Date.now(),
+    get countdown() {
+        let s = Math.max(0, Math.ceil((this.deadline - this.now) / 1000));
+        if (!s) { return ' (now open)'; }
+        let d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+        let sec = String(s % 60).padStart(2, '0');
+        return ' (in ' + (d ? d + (d == 1 ? ' day, ' : ' days, ') : '')
+            + (d || h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + sec + ')';
+    } }"
+    x-init="let timer = setInterval(() => { now = Date.now(); if (now >= deadline) clearInterval(timer); }, 1000)"
+    x-text="countdown"></span>{% endmacro %}
+{% macro merch_login_expired(groups) %}
+{% for group in groups %}
+<div class="merch-login-expired d-none text-danger fw-bold" data-merch-group="{{ loop.index0 }}">Your login has expired. Log in again before {{ group.phrase }} to buy the {{ group.names|readable_join }}.</div>
+{% endfor %}
+{% endmacro %}
 {% if c.ADDONS_ENABLED %}
     {{ badge_extras.amount_extra(id=id_upgrade_prepend ~ "amount_extra", **{'x-model': "amount_extra"}) }}
     {% if not receipt or upgrade_modal %}
         {% set merch_read_only = locked_fields|default(None, true) and 'amount_extra' in locked_fields and not upgrade_modal %}
         {% set merch_pending_opts = {} if merch_read_only else c.merch_pending_opts(values=attendee.available_amount_extra_opts|map(attribute='value')|list) %}
+        {% set merch_groups = c.merch_pending_groups(merch_pending_opts) %}
         {% block merch_release_note scoped %}
         {% if merch_pending_opts %}
+        {% set merch_stay %}Stay logged in and keep this page open; {{ "the card unlocks on its own" if merch_pending_opts|length == 1 else "the cards unlock on their own" }}, so you don't need to refresh.{% endset %}
         <div class="alert alert-info mb-0">
-            {% for price, pending in merch_pending_opts.items() %}
-            <div>The {{ c.DONATION_TIERS[price] }} opens at {{ pending.phrase }}. Stay logged in and keep this page open; the card unlocks on its own, so you don't need to refresh.</div>
+            {% for group in merch_groups %}
+            <div>{{ merch_opens(group) }}{{ merch_countdown(group.seconds) }}.{% if merch_groups|length == 1 %} {{ merch_stay }}{% endif %}</div>
             {% endfor %}
-            {{ merch_login_expired(merch_pending_opts) }}
+            {% if merch_groups|length > 1 %}
+            <div>{{ merch_stay }}</div>
+            {% endif %}
+            {{ merch_login_expired(merch_groups) }}
         </div>
         {% endif %}
         {% endblock %}
@@ -126,17 +145,16 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
         </div>
         {% endif %}
         {% endblock %}
-        {% set next_seconds = merch_pending_opts.values()|map(attribute='seconds')|min if merch_pending_opts else 0 %}
-        {% set keepalive_plan = c.merch_keepalive_schedule(next_seconds) if merch_pending_opts else None %}
+        {% set keepalive_plan = c.merch_keepalive_schedule(merch_groups|map(attribute='seconds')|list) if merch_groups else None %}
         {% if keepalive_plan %}
         <script type="text/javascript">
             (function() {
-                // Pings keep the session and Keycloak login alive until the card unlocks. The server sets the plan.
+                // Pings keep the session and login alive until the last card unlocks. The server sets the plan.
                 var plan = {{ keepalive_plan|tojson }};
                 var start = Date.now();
-                var unlockAt = start + {{ next_seconds|int }} * 1000;
+                var unlockAt = start + plan.opens[plan.opens.length - 1];
                 var stopped = false;
-                // Two pings in flight could both refresh the Keycloak login, so a ping is skipped while another is in flight.
+                // Two pings in flight could both refresh the login, so a ping is skipped while another is in flight.
                 var inflight = false;
                 // Browsers fire any delay above 2^31-1 ms at once, so long waits run as capped steps.
                 var waitUntil = function(when, fn) {
@@ -145,12 +163,13 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
                 };
                 var showExpired = function() {
                     stopped = true;
-                    document.querySelectorAll('.merch-login-expired').forEach(function(el) { el.classList.remove('d-none'); });
+                    var next = plan.opens.findIndex(function(at) { return Date.now() < start + at; });
+                    document.querySelectorAll('.merch-login-expired[data-merch-group="' + next + '"]').forEach(function(el) { el.classList.remove('d-none'); });
                 };
                 var ping = function(attempt) {
                     if (stopped || inflight || Date.now() >= unlockAt) { return; }
                     inflight = true;
-                    // Errors, timeouts and replayed CloudFront errors say nothing about the login, so they retry silently.
+                    // Errors, timeouts and replayed CDN errors say nothing about the login, so they retry silently.
                     var retry = function() {
                         var when = Date.now() + plan.retry * Math.pow(2, attempt) * (1 + Math.random());
                         if (attempt < plan.retries && when < unlockAt) { waitUntil(when, function() { ping(attempt + 1); }); }
@@ -167,13 +186,16 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
                         .catch(retry)
                         .finally(function() { inflight = false; });
                 };
-                var finalAt = start + plan.final;
+                var finals = plan.finals.map(function(at) { return start + at; });
                 var schedule = function(from) {
+                    if (!finals.length) { return; }
                     var at = from + plan.gap[0] + Math.random() * (plan.gap[1] - plan.gap[0]);
+                    var finalAt = finals[0];
                     if (at < finalAt - 60000) {
                         waitUntil(at, function() { if (!stopped) { ping(0); schedule(at); } });
                     } else {
-                        waitUntil(finalAt, function() { ping(0); });
+                        finals.shift();
+                        waitUntil(finalAt, function() { if (!stopped) { ping(0); schedule(finalAt); } });
                     }
                 };
                 schedule(start);
@@ -184,15 +206,16 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
         {% set merch_upgrade_tiers = c.AVAILABLE_MERCH_TIERS + c.NOT_YET_OPEN_MERCH_TIERS %}
         {% set can_upgrade_merch = merch_upgrade_tiers and attendee.amount_extra < merch_upgrade_tiers|max and c.ONLINE_PAYMENT_AVAILABLE %}
         {% set merch_pending_opts = c.merch_pending_opts(values=attendee.available_amount_extra_opts|map(attribute='value')|list) if can_upgrade_merch else {} %}
+        {% set merch_groups = c.merch_pending_groups(merch_pending_opts) %}
         <div class="col-sm">
             <div class="form-text">{{ badge_extras.amount_extra.label.text }}</div>
             <div class="form-control-plaintext h5">{{ attendee.amount_extra_label or "None" }}{% if can_upgrade_merch %}{{ macros.upgrade_button('amount-extra', text="Purchase Merch" if attendee.amount_extra == 0 else "Upgrade") }}{% endif %}</div>
-            {% if merch_pending_opts %}
+            {% if merch_groups %}
             <div class="form-text">
-                {% for price, pending in merch_pending_opts.items() %}
-                <div>The {{ c.DONATION_TIERS[price] }} opens at {{ pending.phrase }}.</div>
+                {% for group in merch_groups %}
+                <div>{{ merch_opens(group) }}.</div>
                 {% endfor %}
-                {{ merch_login_expired(merch_pending_opts) }}
+                {{ merch_login_expired(merch_groups) }}
             </div>
             {% endif %}
         </div>

@@ -45,7 +45,7 @@ def test_anonymous_ping_redirects(monkeypatch):
 
 
 def test_ping_reports_failure_when_csrf_session_is_gone(monkeypatch):
-    # Keycloak can still be valid after the CherryPy session expired; the submit needs csrf_token from the session.
+    # The OIDC login can still be valid after the CherryPy session expired; the submit needs csrf_token from the session.
     monkeypatch.setattr(c, 'ATTENDEE_ACCOUNTS_ENABLED', False)
     monkeypatch.setattr(cherrypy, 'session', {}, raising=False)
     assert b'"success": false' in preregistration.Root().keepalive()
