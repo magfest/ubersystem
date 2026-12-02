@@ -25,7 +25,7 @@ def bonus_pending(monkeypatch, merch_tiers, frozen_now):
 def _render(attendee, upgrade_modal, receipt=True):
     forms = load_forms({}, attendee, ['BadgeExtras'])
     template = JinjaEnv.env().get_template('forms/attendee/badge_extras.html')
-    return template.render(c=c, attendee=attendee, forms=forms, upgrade_modal=upgrade_modal,
+    return template.render(c=c, attendee=attendee, forms=forms, upgrade_modal=upgrade_modal, read_only=False,
                            receipt=SimpleNamespace(id='receipt', current_amount_owed=0) if receipt else None)
 
 
