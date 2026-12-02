@@ -303,7 +303,7 @@ class Root:
         """
         attendee = load_attendee(session, params)
 
-        if attendee.is_new and not c.CURRENT_ADMIN.can_create_badges:
+        if attendee.is_new and not c.CURRENT_ADMIN['can_create_badges']:
             raise HTTPRedirect('../accounts/homepage?message={}', "You do not have permission to create badges.")
 
         reg_station_id = cherrypy.session.get('reg_station', '')
@@ -1644,7 +1644,7 @@ class Root:
     def attendee_form(self, session, message='', tab_view=None, **params):
         attendee = load_attendee(session, params)
 
-        if attendee.is_new and not c.CURRENT_ADMIN.can_create_badges:
+        if attendee.is_new and not c.CURRENT_ADMIN['can_create_badges']:
             return "<div id='attendeeData' style='padding: 10px;'> You do not have permission to create badges.</div>"
 
         forms = load_forms(params, attendee, ['PersonalInfo', 'AdminBadgeExtras', 'AdminConsents', 'AdminStaffingInfo',
@@ -1735,7 +1735,7 @@ class Root:
     @attendee_view
     def update_attendee(self, session, message='', success=False, **params):
         attendee = load_attendee(session, params)
-        if attendee.is_new and not c.CURRENT_ADMIN.can_create_badges:
+        if attendee.is_new and not c.CURRENT_ADMIN['can_create_badges']:
             message = "You do not have permission to create badges."
 
         if cherrypy.request.method == 'POST' and not message:

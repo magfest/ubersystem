@@ -142,7 +142,7 @@ class Root:
 
     def new_group_from_attendee(self, session, id):
         attendee = session.attendee(id)
-        if attendee.group or not c.CURRENT_ADMIN.can_create_badges:
+        if attendee.group or not c.CURRENT_ADMIN['can_create_badges']:
             if c.HAS_REGISTRATION_ACCESS:
                 link = '../registration/form?id={}&'.format(attendee.id)
             else:
@@ -168,7 +168,7 @@ class Root:
             if cherrypy.request.method == 'POST':
                 ReceiptManager.auto_update_receipt(session, group, session.get_receipt_by_model(group), params.copy())
         else:
-            if not c.CURRENT_ADMIN.can_create_badges:
+            if not c.CURRENT_ADMIN['can_create_badges']:
                 group_type = 'dealer' if new_dealer else 'all'
                 raise HTTPRedirect('index?group_type={}&message={}', group_type, "You do not have permission to create badges.")
             group = Group(is_dealer=True, tables=1) if new_dealer else Group()
@@ -225,7 +225,7 @@ class Root:
             if group.is_new and group.guest_group_type:
                 group.auto_recalc = False
 
-            if group.is_new or group.badges != group_info_form.badges.data and c.CURRENT_ADMIN.can_create_badges:
+            if group.is_new or group.badges != group_info_form.badges.data and c.CURRENT_ADMIN['can_create_badges']:
                 if c.ADMIN_BADGES_NEED_APPROVAL and not session.current_admin_account().full_registration_admin:
                     new_badge_status = c.PENDING_STATUS
                 else:
