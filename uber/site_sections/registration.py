@@ -771,7 +771,7 @@ class Root:
                 session.add(replacement_attendee)
                 session.delete_from_group(attendee, attendee.group)
                 message = 'Attendee deleted, but this badge is still available to be assigned to someone else in the same group.'
-        elif not c.CURRENT_ADMIN.can_delete_badges:
+        elif not c.CURRENT_ADMIN['can_delete_badges']:
             message = 'You do not have permission to delete badges.'
             if return_msg:
                 return False, message
