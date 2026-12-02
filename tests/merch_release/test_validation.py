@@ -94,7 +94,34 @@ def test_validator_survives_opening_between_reads(monkeypatch, merch_tiers, froz
     monkeypatch.setattr(c, 'BONUS_START', opens)
     times = iter([frozen_now] + [opens + timedelta(seconds=1)] * 20)
     monkeypatch.setattr(uber.utils, 'localized_now', lambda: next(times))
-    try:
+    # The first clock read decides; a second read for the message would find the tier open and raise KeyError.
+    with pytest.raises(ValidationError) as error:
         upgrade_sold_out(_form(), _field(120))
-    except ValidationError:
-        pass
+    assert str(error.value) == f'The Bonus Pack opens at {c.merch_opens_phrase(opens)}.'
+
+
+@pytest.mark.parametrize('offset, refused', [(timedelta(seconds=1), True), (timedelta(0), False)])
+def test_opening_second(monkeypatch, merch_tiers, frozen_now, offset, refused):
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now + offset)
+    if refused:
+        with pytest.raises(ValidationError, match='opens at'):
+            upgrade_sold_out(_form(), _field(120))
+    else:
+        upgrade_sold_out(_form(), _field(120))
+
+
+@pytest.mark.parametrize('drop', ['label', 'card'])
+def test_timed_level_missing_label_or_card_is_not_sold(monkeypatch, unlimited_merch_tiers, frozen_now, drop):
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now + timedelta(hours=1))
+    if drop == 'label':
+        monkeypatch.delitem(c.DONATION_TIERS, 120)
+    else:
+        monkeypatch.delitem(c.DONATION_TIER_ITEMS, 120)
+    with pytest.raises(ValidationError, match='sold out'):
+        upgrade_sold_out(_form(), _field(120))
+
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now - timedelta(seconds=1))
+    from uber.config import threadlocal
+    threadlocal.clear()
+    with pytest.raises(ValidationError, match='sold out'):
+        upgrade_sold_out(_form(), _field(120))

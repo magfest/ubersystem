@@ -93,6 +93,67 @@ def _add_promo_code(session, attendee, submitted_promo_code):
         session.add_promo_code_to_attendee(attendee, submitted_promo_code)
 
 
+def _cart_edit_hint(attendee):
+    return f" Please click 'Edit' next to {attendee.full_name}'s registration to fix any issues."
+
+
+def _merch_change_error(session, form, attendee, check_stock=True):
+    """Return why this non-admin submit may not set the attendee's amount_extra, or '' when it may.
+
+    Call it before populating the attendee. It runs the BadgeExtras validators that purchase_upgrades runs and
+    reports only their amount_extra errors; the page validates the other fields before submit.
+    """
+    price = form.amount_extra.data
+    if not attendee.is_new and price == attendee.amount_extra:
+        return ''
+
+    # validate_model adds the attendee to the session; a refused or transient model must not be saved with it.
+    already_pending = set(session.new)
+    errors = validate_model(session, {'badge_extras': form}, attendee, create_preview_model=False) or {}
+    for obj in set(session.new) - already_pending:
+        session.expunge(obj)
+
+    message = ' '.join(errors.get(form._prefix + 'amount_extra', []))
+    if message or not check_stock:
+        return message
+    return _merch_stock_error(session, [(attendee, price)])
+
+
+def _merch_stock_error(session, purchases, name_badge=False):
+    """Return a sold-out error if (attendee, price) purchases would oversell a stocked kick-in level, or ''.
+
+    Holders are counted live in the caller's transaction, uncached. This is not a lock; buyers who commit in the
+    same few milliseconds can both pass, so a rush may oversell by a few units. Carts pass name_badge so the
+    error says which badge to edit.
+    """
+    buyers = defaultdict(list)
+    for attendee, price in purchases:
+        if price and c.merch_tier_stock(price) is not None:
+            buyers[price].append(attendee)
+
+    for price, attendees in buyers.items():
+        held = c.merch_tier_live_count(price, session, exclude_ids=[attendee.id for attendee in attendees])
+        if held + len(attendees) > c.merch_tier_stock(price):
+            message = "The upgrade you have selected is sold out."
+            if name_badge:
+                message += _cart_edit_hint(attendees[0])
+            return message
+    return ''
+
+
+def _free_cart_merch_error(session, cart):
+    """Return why a $0 cart's merch may not be sold, or ''. A $0 checkout skips prereg_payment's re-check."""
+    merch_purchases = []
+    for attendee in cart.attendees:
+        form = load_forms({}, attendee, ['BadgeExtras'], checkboxes_present=False)['badge_extras']
+        message = _merch_change_error(session, form, attendee, check_stock=False)
+        if message:
+            return message + _cart_edit_hint(attendee)
+        merch_purchases.append((attendee, attendee.amount_extra))
+
+    return _merch_stock_error(session, merch_purchases, name_badge=True)
+
+
 def update_prereg_cart(session):
     pending_preregs = PreregCart.pending_preregs.copy()
     for id in pending_preregs:
@@ -858,6 +919,8 @@ class Root:
 
         if cherrypy.request.method == 'POST':
             message = session.add_promo_code_to_attendee(attendee, params.get('promo_code_code', '').strip())
+            if not message:
+                message = _merch_change_error(session, forms['badge_extras'], attendee)
 
             if not message:
                 for form in forms.values():
@@ -1256,7 +1319,7 @@ class Root:
         account = session.current_attendee_account() if c.ATTENDEE_ACCOUNTS_ENABLED else None
 
         if cart.total_cost <= 0:
-            prereg_cart_error = cart.prereg_cart_checks(session)
+            prereg_cart_error = cart.prereg_cart_checks(session) or _free_cart_merch_error(session, cart)
             if prereg_cart_error:
                 raise HTTPRedirect('index?message={}', prereg_cart_error)
             
@@ -1353,7 +1416,7 @@ class Root:
                     message = ' '.join([item for sublist in all_errors.values() for item in sublist])
 
                 if message:
-                    message += f" Please click 'Edit' next to {attendee.full_name}'s registration to fix any issues."
+                    message += _cart_edit_hint(attendee)
                     break
             
             if message:
@@ -1462,6 +1525,15 @@ class Root:
                 if attendee.badges:
                     pc_group = session.create_promo_code_group(attendee, attendee.name, int(attendee.badges) - 1)
                     session.add(pc_group)
+
+        merch_purchases = []
+        for cart_attendee in cart.attendees:
+            merch_purchases.append((cart_attendee, cart_attendee.amount_extra))
+
+        stock_error = _merch_stock_error(session, merch_purchases, name_badge=True)
+        if stock_error:
+            session.rollback()
+            return {'error': stock_error}
 
         cherrypy.session['pending_preregs'] = PreregCart.unpaid_preregs.copy()
 
@@ -1825,10 +1897,16 @@ class Root:
         form_list = ['BadgeFlags', 'PersonalInfo', 'BadgeExtras', 'OtherInfo', 'Consents']
         forms = load_forms(params, attendee, form_list)
 
-        for form in forms.values():
-            form.populate_obj(attendee)
-
+        merch_error = ''
         if cherrypy.request.method == 'POST':
+            merch_error = _merch_change_error(session, forms['badge_extras'], attendee)
+            message = merch_error or message
+
+        if not merch_error:
+            for form in forms.values():
+                form.populate_obj(attendee)
+
+        if cherrypy.request.method == 'POST' and not merch_error:
             # TODO: I don't think this works, but it probably should just be removed
             if attendee and receipt:
                 ReceiptManager.auto_update_receipt(session, attendee, receipt, params.copy())
@@ -2655,8 +2733,6 @@ class Root:
                 joinedload(Attendee.marketplace_application)]
             )
             receipt = session.get_receipt_by_model(attendee)
-            if cherrypy.request.method == 'POST':
-                ReceiptManager.auto_update_receipt(session, attendee, receipt, params.copy())
         else:
             receipt = None
 
@@ -2671,10 +2747,21 @@ class Root:
         if not attendee.is_new and not attendee.placeholder:
             forms['consents'].pii_consent.data = True
 
-        for form in forms.values():
-            if hasattr(form, 'same_legal_name') and params.get('same_legal_name'):
-                form['legal_name'].data = ''
-            form.populate_obj(attendee)
+        merch_error = ''
+        if cherrypy.request.method == 'POST':
+            merch_error = _merch_change_error(session, forms['badge_extras'], attendee)
+            message = merch_error or message
+            if receipt and not merch_error:
+                # populate_obj skips locked fields, so the receipt must skip them too or it bills a change never made.
+                locked = {name for form in forms.values() for name in form.get_non_admin_locked_fields(attendee)}
+                ReceiptManager.auto_update_receipt(session, attendee, receipt,
+                                                   {key: val for key, val in params.items() if key not in locked})
+
+        if not merch_error:
+            for form in forms.values():
+                if hasattr(form, 'same_legal_name') and params.get('same_legal_name'):
+                    form['legal_name'].data = ''
+                form.populate_obj(attendee)
 
         if cherrypy.request.method == 'POST' and not message:
             session.add(attendee)
@@ -2869,6 +2956,10 @@ class Root:
         if all_errors:
             # TODO: Make this work with the fields on the upgrade modal instead of flattening it all
             message = ' '.join([item for sublist in all_errors.values() for item in sublist])
+
+        new_amount_extra = forms['badge_extras'].amount_extra.data
+        if not message and new_amount_extra != attendee.amount_extra:
+            message = _merch_stock_error(session, [(attendee, new_amount_extra)])
 
         if message:
             return {'error': message}

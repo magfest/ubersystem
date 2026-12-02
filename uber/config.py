@@ -676,15 +676,21 @@ class Config(_Overridable):
             code_count = pc_code_sum[0][0]
         return int(code_count) if code_count else 0
 
-    def get_comped_promo_codes(self, discount_on):
+    def get_comped_promo_codes(self, discount_on, session=None):
         from uber.models import Session, PromoCode
-        with Session() as session:
-            pc_code_sum = session.query(func.sum(PromoCode.uses_remaining)).filter(
+
+        def count_codes(s):
+            pc_code_sum = s.query(func.sum(PromoCode.uses_remaining)).filter(
                 or_(PromoCode.cost > 0, PromoCode.group_id == None),
                 PromoCode.discount == None, PromoCode.uses_remaining > 0,
                 PromoCode.discount_on.contains(discount_on)).all()
-            
-            code_count = pc_code_sum[0][0]
+            return pc_code_sum[0][0]
+
+        if session is not None:
+            code_count = count_codes(session)
+        else:
+            with Session() as new_session:
+                code_count = count_codes(new_session)
         return int(code_count) if code_count else 0
 
     @request_cached_property
@@ -1012,8 +1018,13 @@ class Config(_Overridable):
 
         return reg_type_opts
 
-    @property
+    @request_cached_property
     def SOLD_OUT_MERCH_TIERS(self):
+        # Cached per request: one stock snapshot per page. Purchase handlers re-count live before they commit.
+        incomplete = self.INCOMPLETE_TIMED_MERCH_TIERS
+        return incomplete + [price for price in self._stocked_out_merch_tiers() if price not in incomplete]
+
+    def _stocked_out_merch_tiers(self):
         if not self.SHARED_KICKIN_STOCKS:
             return [price for price, available in self.kickin_availability_matrix.items() if available is False]
 
@@ -1025,6 +1036,31 @@ class Config(_Overridable):
             return [price for price, name in self.DONATION_TIERS.items() if price >= self.SEASON_LEVEL]
 
         return []
+
+    @property
+    def INCOMPLETE_TIMED_MERCH_TIERS(self):
+        """Return prices of levels with a <level>_start but no [[donation_tier]] label or card. They are not sold."""
+        incomplete = []
+        for level in self.KICKIN_LEVELS:
+            price = getattr(self, level + '_LEVEL')
+            if getattr(self, level + '_START', None) and (
+                    price not in self.DONATION_TIERS or price not in self.DONATION_TIER_ITEMS):
+                incomplete.append(price)
+        return incomplete
+
+    def merch_tier_stock(self, price):
+        """Return the stock limit for a kick-in level's price, or None when it has none."""
+        stock = self.kickin_stock_matrix.get(price)
+        if stock is None or str(stock).strip() == '':
+            return None
+        return int(stock)
+
+    def merch_tier_live_count(self, price, session, exclude_ids=()):
+        """Count holders of a kick-in level inside the caller's transaction, uncached.
+
+        Unlike <LEVEL>_COUNT, this sees rows the session has flushed but not committed.
+        """
+        return self.get_kickin_count(price, session, exclude_ids) + self.get_comped_promo_codes(price, session)
 
     @property
     def AVAILABLE_MERCH_TIERS(self):
@@ -1383,13 +1419,21 @@ class Config(_Overridable):
     def HTTP_METHOD(self):
         return cherrypy.request.method.upper()
 
-    def get_kickin_count(self, kickin_level):
+    def get_kickin_count(self, kickin_level, session=None, exclude_ids=()):
         from uber.models import Session, Attendee
-        with Session() as session:
-            count = session.query(Attendee).filter_by(amount_extra=kickin_level).filter(
-                    ~Attendee.badge_status.in_([c.INVALID_GROUP_STATUS, c.INVALID_STATUS,
-                                                c.IMPORTED_STATUS, c.REFUNDED_STATUS])).count()
-        return count
+
+        def count_kickins(s):
+            query = s.query(Attendee).filter_by(amount_extra=kickin_level).filter(
+                ~Attendee.badge_status.in_([c.INVALID_GROUP_STATUS, c.INVALID_STATUS,
+                                            c.IMPORTED_STATUS, c.REFUNDED_STATUS]))
+            if exclude_ids:
+                query = query.filter(~Attendee.id.in_(exclude_ids))
+            return query.count()
+
+        if session is not None:
+            return count_kickins(session)
+        with Session() as new_session:
+            return count_kickins(new_session)
 
     def get_shirt_count(self, shirt_enum_key):
         from uber.models import Session, Attendee

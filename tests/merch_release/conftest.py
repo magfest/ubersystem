@@ -27,17 +27,46 @@ def frozen_now(monkeypatch):
     return now
 
 
-@pytest.fixture
-def merch_tiers(monkeypatch):
+@pytest.fixture(autouse=True)
+def fresh_request_cache():
+    # Each test is one request; request_cached_property values must not leak into the next test.
+    from uber.config import threadlocal
+
+    threadlocal.clear()
+    yield
+    threadlocal.clear()
+
+
+def _install_ladder(monkeypatch):
     from uber.config import c
 
     monkeypatch.setattr(c, 'DONATION_TIERS', dict(LADDER))
+    monkeypatch.setattr(c, 'DONATION_TIER_ITEMS', {price: [name] for price, name in LADDER.items() if price})
     for level, price in LEVELS.items():
         monkeypatch.setattr(c, level + '_LEVEL', price)
         monkeypatch.setattr(c, level + '_START', None, raising=False)
     monkeypatch.setattr(c, 'STANDALONE_DONATION_TIERS', {120})
+
+
+@pytest.fixture
+def merch_tiers(monkeypatch):
+    from uber.config import c
+
+    _install_ladder(monkeypatch)
     # The real property counts stock in the database.
     monkeypatch.setattr(type(c), 'SOLD_OUT_MERCH_TIERS', property(lambda self: []))
+    return dict(LADDER)
+
+
+@pytest.fixture
+def unlimited_merch_tiers(monkeypatch):
+    """Install the ladder with the real SOLD_OUT_MERCH_TIERS and no level out of stock."""
+    from uber.config import c
+
+    _install_ladder(monkeypatch)
+    monkeypatch.setattr(c, 'SHARED_KICKIN_STOCKS', False)
+    monkeypatch.setattr(type(c), 'kickin_availability_matrix', property(lambda self: {
+        getattr(self, level + '_LEVEL'): True for level in self.KICKIN_LEVELS}))
     return dict(LADDER)
 
 
@@ -84,3 +113,26 @@ def session(database):
     finally:
         s.rollback()
         s.close()
+
+
+@pytest.fixture
+def request_session(database):
+    """A session that page handlers may commit and roll back, discarded at teardown.
+
+    It runs inside one outer transaction, so commit and rollback only move savepoints. Session() calls join it,
+    as they join the request session in a page handler.
+    """
+    from uber.models import Session, _request_sessions
+
+    connection = Session.engine.connect()
+    outer = connection.begin()
+    s = Session.session_factory(bind=connection, join_transaction_mode='create_savepoint')
+    previous = getattr(_request_sessions, 'current', None)
+    _request_sessions.current = s
+    try:
+        yield s
+    finally:
+        _request_sessions.current = previous
+        s.close()
+        outer.rollback()
+        connection.close()

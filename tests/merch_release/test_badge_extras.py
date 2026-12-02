@@ -12,6 +12,10 @@ from tests.hotel.factories import make_attendee
 
 @pytest.fixture
 def bonus_pending(monkeypatch, merch_tiers, frozen_now):
+    _bonus_pending(monkeypatch, frozen_now)
+
+
+def _bonus_pending(monkeypatch, frozen_now):
     monkeypatch.setattr(c, 'BONUS_START', frozen_now + timedelta(hours=1))
     monkeypatch.setattr(c, 'ADDONS_ENABLED', True)
     monkeypatch.setattr(type(c), 'ONLINE_PAYMENT_AVAILABLE', property(lambda self: True))
@@ -74,3 +78,16 @@ def test_no_release_note_for_attendee_above_pending_tier(session, bonus_pending)
     html = _render(make_attendee(session, amount_extra=200), upgrade_modal=True)
     assert 'opens at' not in html
     assert 'preregistration/keepalive' not in html
+
+
+def test_no_upgrade_button_for_timed_tier_without_card(monkeypatch, session, unlimited_merch_tiers, frozen_now):
+    _bonus_pending(monkeypatch, frozen_now)
+    monkeypatch.setattr(c, 'DONATION_TIERS', {0: 'No thanks', 35: 'T-Shirt', 99: 'Supporter Pack', 120: 'Bonus Pack'})
+    monkeypatch.setattr(c, 'SEASON_LEVEL', 0)
+    monkeypatch.setattr(c, 'SWADGE_ADDON_AVAILABLE', False, raising=False)
+    monkeypatch.delitem(c.DONATION_TIER_ITEMS, 120)
+    monkeypatch.setattr(type(c), 'FORMATTED_MERCH_TIERS', property(lambda self: [
+        {'name': name, 'desc': name, 'value': price, 'price': price}
+        for price, name in sorted(self.DONATION_TIERS.items()) if price != 120]))
+    html = _render(make_attendee(session, amount_extra=99), upgrade_modal=False)
+    assert 'id="upgrade-amount-extra-btn"' not in html

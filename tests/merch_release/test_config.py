@@ -91,7 +91,55 @@ def test_pending_opts_survive_opening_between_reads(monkeypatch, merch_tiers, fr
     monkeypatch.setattr(c, 'BONUS_START', opens)
     times = iter([frozen_now, frozen_now] + [opens + timedelta(seconds=1)] * 20)
     monkeypatch.setattr(uber.utils, 'localized_now', lambda: next(times))
+    # Both clock reads come before the opening; a later read must not drop the tier from the result.
+    pending = c.merch_pending_opts()
+    assert list(pending) == [120]
+    assert pending[120]['seconds'] == 3600
+
+
+@pytest.mark.parametrize('offset, pending', [(timedelta(seconds=1), True), (timedelta(0), False)])
+def test_opening_second(monkeypatch, merch_tiers, frozen_now, offset, pending):
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now + offset)
+    assert (120 in c.MERCH_TIER_OPENS) is pending
+    assert (120 in c.AVAILABLE_MERCH_TIERS) is not pending
+
+
+@pytest.mark.parametrize('drop', ['label', 'card'])
+def test_timed_level_missing_label_or_card_is_not_offered(monkeypatch, unlimited_merch_tiers, frozen_now, drop):
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now + timedelta(hours=1))
+    if drop == 'label':
+        monkeypatch.delitem(c.DONATION_TIERS, 120)
+    else:
+        monkeypatch.delitem(c.DONATION_TIER_ITEMS, 120)
+    assert 120 in c.SOLD_OUT_MERCH_TIERS
+    assert c.NOT_YET_OPEN_MERCH_TIERS == []
+    assert c.merch_pending_opts() == {}
+    assert 120 not in c.AVAILABLE_MERCH_TIERS
+
+
+def test_untimed_level_without_card_keeps_selling(monkeypatch, unlimited_merch_tiers, frozen_now):
+    monkeypatch.delitem(c.DONATION_TIER_ITEMS, 120)
+    assert c.SOLD_OUT_MERCH_TIERS == []
+    assert 120 in c.AVAILABLE_MERCH_TIERS
+
+
+def test_sold_out_tiers_computed_once_per_request(monkeypatch, unlimited_merch_tiers, frozen_now):
+    from uber.config import threadlocal
+
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now + timedelta(hours=1))
+    reads = []
+    matrix = type(c).kickin_availability_matrix
+    monkeypatch.setattr(type(c), 'kickin_availability_matrix',
+                        property(lambda self: reads.append(1) or matrix.fget(self)))
+    c.SOLD_OUT_MERCH_TIERS
+    c.NOT_YET_OPEN_MERCH_TIERS
+    c.AVAILABLE_MERCH_TIERS
     c.merch_pending_opts()
+    assert len(reads) == 1
+
+    threadlocal.clear()
+    c.SOLD_OUT_MERCH_TIERS
+    assert len(reads) == 2
 
 
 def test_pending_opts_limited_to_offered_values(bonus_opens_at_noon):
