@@ -1,3 +1,4 @@
+import json
 import random
 from datetime import timedelta
 
@@ -54,34 +55,56 @@ def test_opens_phrase(bonus_opens_at_noon):
 
 def test_pending_opts(bonus_opens_at_noon):
     zone = bonus_opens_at_noon.strftime('%Z')
-    assert c.merch_pending_opts() == {120: {'seconds': 3600, 'label': f'Opens Oct 20, 12:00 PM {zone}',
+    assert c.merch_pending_opts() == {120: {'seconds': 3601, 'label': f'Opens Oct 20, 12:00 PM {zone}',
                                             'phrase': f'12:00 PM {zone} on October 20'}}
+
+
+@pytest.mark.parametrize('remaining, seconds', [(3599.2, 3601), (3600.0, 3601), (0.4, 2), (0.000001, 2)])
+def test_pending_seconds_never_unlock_before_opening(monkeypatch, merch_tiers, frozen_now, remaining, seconds):
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now + timedelta(seconds=remaining))
+    assert c.merch_pending_opts()[120]['seconds'] == seconds
 
 
 @pytest.mark.parametrize('seed', range(50))
 def test_schedule_bounds(monkeypatch, seed):
     monkeypatch.setattr(c, 'MERCH_KEEPALIVE_MINUTES', 10)
     seconds = 6 * 3600
-    pings = c.merch_keepalive_schedule(seconds, rng=random.Random(seed))
+    plan = c.merch_keepalive_schedule(seconds, rng=random.Random(seed))
 
-    *regular, final = pings
-    assert seconds - 240 <= final <= seconds - 60
-    assert pings == sorted(pings)
-    gaps = [b - a for a, b in zip([0] + regular, regular)]
-    assert all(479 <= gap <= 721 for gap in gaps)
-    assert all(ping < seconds for ping in pings)
+    assert (seconds - 240) * 1000 <= plan['final'] <= (seconds - 60) * 1000
+    assert plan['gap'] == [480_000, 720_000]
 
 
 def test_schedule_empty_close_to_opening(monkeypatch):
     monkeypatch.setattr(c, 'MERCH_KEEPALIVE_MINUTES', 10)
-    assert c.merch_keepalive_schedule(45, rng=random.Random(0)) == []
+    assert c.merch_keepalive_schedule(45, rng=random.Random(0)) is None
 
 
-def test_schedule_final_only_when_shorter_than_interval(monkeypatch):
+@pytest.mark.parametrize('days', [25, 30, 60])
+def test_schedule_for_long_lead_stays_small_and_capped(monkeypatch, days):
     monkeypatch.setattr(c, 'MERCH_KEEPALIVE_MINUTES', 10)
-    pings = c.merch_keepalive_schedule(400, rng=random.Random(0))
-    assert len(pings) == 1
-    assert 160 <= pings[0] <= 340
+    seconds = days * 86400
+    plan = c.merch_keepalive_schedule(seconds, rng=random.Random(0))
+
+    assert (seconds - 240) * 1000 <= plan['final'] <= (seconds - 60) * 1000
+    assert len(json.dumps(plan)) < 300
+    # Browsers fire a setTimeout delay above 2^31-1 ms immediately.
+    assert plan['cap'] <= 2 ** 31 - 1
+    longest_retry = plan['retry'] * 2 ** plan['retries']
+    assert max(plan['gap'] + [longest_retry, plan['timeout']]) <= plan['cap']
+
+
+def test_huge_keepalive_interval_is_capped(monkeypatch):
+    monkeypatch.setattr(c, 'MERCH_KEEPALIVE_MINUTES', 60 * 24 * 40)
+    plan = c.merch_keepalive_schedule(90 * 86400, rng=random.Random(0))
+    assert max(plan['gap']) <= plan['cap'] <= 2 ** 31 - 1
+
+
+def test_retries_outlast_cloudfront_error_cache():
+    plan = c.merch_keepalive_schedule(3600, rng=random.Random(0))
+    # CloudFront caches 5xx responses for 10 s and gives up on the origin after 30 s.
+    assert plan['retry'] > 10_000
+    assert plan['timeout'] > 30_000
 
 
 def test_pending_opts_survive_opening_between_reads(monkeypatch, merch_tiers, frozen_now):
@@ -94,7 +117,7 @@ def test_pending_opts_survive_opening_between_reads(monkeypatch, merch_tiers, fr
     # Both clock reads come before the opening; a later read must not drop the tier from the result.
     pending = c.merch_pending_opts()
     assert list(pending) == [120]
-    assert pending[120]['seconds'] == 3600
+    assert pending[120]['seconds'] == 3601
 
 
 @pytest.mark.parametrize('offset, pending', [(timedelta(seconds=1), True), (timedelta(0), False)])

@@ -89,18 +89,21 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
 
 <div class="row g-3 mb-3">
 {% block add_ons %}
+{% macro merch_login_expired(pending_opts) %}
+{% set next_price = (pending_opts.items()|sort(attribute='1.seconds')|first)[0] %}
+<div class="merch-login-expired d-none text-danger fw-bold">Your login has expired. Log in again before {{ pending_opts[next_price].phrase }} to buy the {{ c.DONATION_TIERS[next_price] }}.</div>{% endmacro %}
 {% if c.ADDONS_ENABLED %}
     {{ badge_extras.amount_extra(id=id_upgrade_prepend ~ "amount_extra", **{'x-model': "amount_extra"}) }}
     {% if not receipt or upgrade_modal %}
-        {% set merch_pending_opts = c.merch_pending_opts(values=attendee.available_amount_extra_opts|map(attribute='value')|list) %}
+        {% set merch_read_only = locked_fields|default(None, true) and 'amount_extra' in locked_fields and not upgrade_modal %}
+        {% set merch_pending_opts = {} if merch_read_only else c.merch_pending_opts(values=attendee.available_amount_extra_opts|map(attribute='value')|list) %}
         {% block merch_release_note scoped %}
         {% if merch_pending_opts %}
         <div class="alert alert-info mb-0">
             {% for price, pending in merch_pending_opts.items() %}
             <div>The {{ c.DONATION_TIERS[price] }} opens at {{ pending.phrase }}. Stay logged in and keep this page open; the card unlocks on its own, so you don't need to refresh.</div>
             {% endfor %}
-            {% set next_price = (merch_pending_opts.items()|sort(attribute='1.seconds')|first)[0] %}
-            <div class="merch-login-expired d-none text-danger fw-bold">Your login has expired. Log in again before {{ merch_pending_opts[next_price].phrase }} to buy the {{ c.DONATION_TIERS[next_price] }}.</div>
+            {{ merch_login_expired(merch_pending_opts) }}
         </div>
         {% endif %}
         {% endblock %}
@@ -123,34 +126,75 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
         </div>
         {% endif %}
         {% endblock %}
-        {% if merch_pending_opts %}
-        {% set next_seconds = merch_pending_opts.values()|map(attribute='seconds')|min %}
+        {% set next_seconds = merch_pending_opts.values()|map(attribute='seconds')|min if merch_pending_opts else 0 %}
+        {% set keepalive_plan = c.merch_keepalive_schedule(next_seconds) if merch_pending_opts else None %}
+        {% if keepalive_plan %}
         <script type="text/javascript">
             (function() {
-                // Pings keep the session and Keycloak login alive until the card unlocks. The server sets the schedule.
-                var schedule = {{ c.merch_keepalive_schedule(next_seconds)|tojson }};
-                var unlockAt = Date.now() + {{ next_seconds|int }} * 1000;
+                // Pings keep the session and Keycloak login alive until the card unlocks. The server sets the plan.
+                var plan = {{ keepalive_plan|tojson }};
+                var start = Date.now();
+                var unlockAt = start + {{ next_seconds|int }} * 1000;
+                var stopped = false;
+                // Two pings in flight could both refresh the Keycloak login, so a ping is skipped while another is in flight.
+                var inflight = false;
+                // Browsers fire any delay above 2^31-1 ms at once, so long waits run as capped steps.
+                var waitUntil = function(when, fn) {
+                    setTimeout(function() { if (Date.now() >= when) { fn(); } else { waitUntil(when, fn); } },
+                               Math.min(Math.max(when - Date.now(), 0), plan.cap));
+                };
                 var showExpired = function() {
+                    stopped = true;
                     document.querySelectorAll('.merch-login-expired').forEach(function(el) { el.classList.remove('d-none'); });
                 };
-                schedule.forEach(function(offset) {
-                    setTimeout(function() {
-                        if (Date.now() >= unlockAt) { return; }
-                        // A logged-out ping gets a redirect; "manual" stops the browser from rendering the landing page.
-                        fetch('../preregistration/keepalive', {credentials: 'same-origin', redirect: 'manual'})
-                            .then(function(r) { return r.ok ? r.json() : Promise.reject(r.status); })
-                            .then(function(data) { if (!data.success) { showExpired(); } })
-                            .catch(showExpired);
-                    }, offset * 1000);
-                });
+                var ping = function(attempt) {
+                    if (stopped || inflight || Date.now() >= unlockAt) { return; }
+                    inflight = true;
+                    // Errors, timeouts and replayed CloudFront errors say nothing about the login, so they retry silently.
+                    var retry = function() {
+                        var when = Date.now() + plan.retry * Math.pow(2, attempt) * (1 + Math.random());
+                        if (attempt < plan.retries && when < unlockAt) { waitUntil(when, function() { ping(attempt + 1); }); }
+                    };
+                    var controller = new AbortController();
+                    waitUntil(Date.now() + plan.timeout, function() { controller.abort(); });
+                    // A logged-out ping gets a login redirect; "manual" returns it unfollowed, as an opaqueredirect response.
+                    fetch('../preregistration/keepalive', {credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal: controller.signal})
+                        .then(function(r) {
+                            if (r.type === 'opaqueredirect') { showExpired(); return; }
+                            if (!r.ok) { retry(); return; }
+                            return r.json().then(function(data) { if (data.success === false) { showExpired(); } });
+                        })
+                        .catch(retry)
+                        .finally(function() { inflight = false; });
+                };
+                var finalAt = start + plan.final;
+                var schedule = function(from) {
+                    var at = from + plan.gap[0] + Math.random() * (plan.gap[1] - plan.gap[0]);
+                    if (at < finalAt - 60000) {
+                        waitUntil(at, function() { if (!stopped) { ping(0); schedule(at); } });
+                    } else {
+                        waitUntil(finalAt, function() { ping(0); });
+                    }
+                };
+                schedule(start);
             })();
         </script>
         {% endif %}
     {% else %}
         {% set merch_upgrade_tiers = c.AVAILABLE_MERCH_TIERS + c.NOT_YET_OPEN_MERCH_TIERS %}
+        {% set can_upgrade_merch = merch_upgrade_tiers and attendee.amount_extra < merch_upgrade_tiers|max and c.ONLINE_PAYMENT_AVAILABLE %}
+        {% set merch_pending_opts = c.merch_pending_opts(values=attendee.available_amount_extra_opts|map(attribute='value')|list) if can_upgrade_merch else {} %}
         <div class="col-sm">
             <div class="form-text">{{ badge_extras.amount_extra.label.text }}</div>
-            <div class="form-control-plaintext h5">{{ attendee.amount_extra_label or "None" }}{% if merch_upgrade_tiers and attendee.amount_extra < merch_upgrade_tiers|max and c.ONLINE_PAYMENT_AVAILABLE %}{{ macros.upgrade_button('amount-extra', text="Purchase Merch" if attendee.amount_extra == 0 else "Upgrade") }}{% endif %}</div>
+            <div class="form-control-plaintext h5">{{ attendee.amount_extra_label or "None" }}{% if can_upgrade_merch %}{{ macros.upgrade_button('amount-extra', text="Purchase Merch" if attendee.amount_extra == 0 else "Upgrade") }}{% endif %}</div>
+            {% if merch_pending_opts %}
+            <div class="form-text">
+                {% for price, pending in merch_pending_opts.items() %}
+                <div>The {{ c.DONATION_TIERS[price] }} opens at {{ pending.phrase }}.</div>
+                {% endfor %}
+                {{ merch_login_expired(merch_pending_opts) }}
+            </div>
+            {% endif %}
         </div>
     {% endif %}
 {% endif %}

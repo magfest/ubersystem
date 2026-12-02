@@ -15,7 +15,8 @@ def test_handler_takes_no_session_argument():
     assert 'session' not in inspect.signature(handler).parameters
 
 
-def test_logged_in_ping_succeeds_without_a_db_connection(monkeypatch):
+def test_logged_in_ping_handler_checks_out_no_connection(monkeypatch):
+    # Called directly, so the OIDC tool's account queries, which run first on a real request, are not counted.
     monkeypatch.setattr(c, 'ATTENDEE_ACCOUNTS_ENABLED', True)
     monkeypatch.setattr(cherrypy, 'session', {'attendee_account_id': 'account', 'csrf_token': 'token'},
                         raising=False)

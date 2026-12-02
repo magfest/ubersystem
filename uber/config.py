@@ -1102,31 +1102,34 @@ class Config(_Overridable):
             if price in sold_out or (values is not None and price not in values):
                 continue
             pending[price] = {
-                'seconds': max(0, int((opens - now).total_seconds())),
+                # Rounded up plus one second, so the browser never unlocks before the server opens.
+                'seconds': math.ceil((opens - now).total_seconds()) + 1,
                 'label': f"Opens {opens:%b} {opens.day}, " + f"{opens:%I:%M %p %Z}".lstrip('0'),
                 'phrase': self.merch_opens_phrase(opens),
             }
         return pending
 
     def merch_keepalive_schedule(self, seconds, rng=random):
-        """Return keepalive ping offsets, in seconds from page render, for a tier opening in `seconds`.
+        """Return the badge page's keepalive plan, in milliseconds from render, or None when opening is too close.
 
-        Regular pings keep the CherryPy session and the Keycloak refresh token alive; jitter keeps open pages
-        out of step. One final ping lands 60 to 240 seconds before opening, so access tokens are fresh at release
-        without every page refreshing against Keycloak in the same second.
+        Pings every `gap` keep the CherryPy session and Keycloak refresh token alive. The final ping lands 60 to 240
+        seconds before opening, so the access token is fresh at release. Its jitter spreads the Keycloak refreshes.
         """
-        interval = self.MERCH_KEEPALIVE_MINUTES * 60
-        final = seconds - rng.uniform(60, 240)
-        pings = []
-        offset = 0
-        while True:
-            offset += interval * rng.uniform(0.8, 1.2)
-            if offset >= final - 60:
-                break
-            pings.append(int(offset))
-        if final > 0:
-            pings.append(int(final))
-        return pings
+        interval = self.MERCH_KEEPALIVE_MINUTES * 60 * 1000
+        final = int((seconds - rng.uniform(60, 240)) * 1000)
+        if final <= 0:
+            return None
+        # Browsers fire any setTimeout delay above 2^31-1 ms (24.8 days) at once.
+        cap = 24 * 60 * 60 * 1000
+        return {
+            'gap': [min(int(interval * 0.8), cap), min(int(interval * 1.2), cap)],
+            'final': final,
+            'cap': cap,
+            # Retries back off from 15 s, past CloudFront's 10 s error cache. The timeout outlasts its 30 s origin wait.
+            'retry': 15_000,
+            'retries': 3,
+            'timeout': 40_000,
+        }
 
     @property
     def FORMATTED_MERCH_TIERS(self):
@@ -2388,8 +2391,8 @@ c.DONATION_TIER_DESCRIPTIONS = _config.get('donation_tier_descriptions', {})
 for _ident, _tier in list(c.DONATION_TIER_DESCRIPTIONS.items()):
     _matches = [amt for amt, name in c.DONATION_TIERS.items() if name == _tier['name']]
     if len(_matches) != 1:
-        # Skipping this used to leave `price` from the previous entry, or from the DISCOUNT_ON_OPTS loop above,
-        # which attached this entry's items, card and standalone flag to the wrong tier.
+        # Keeping the entry would reuse `price` from the previous entry or the DISCOUNT_ON_OPTS loop above.
+        # Its items, card and standalone flag would then attach to the wrong tier.
         log.warning(f"Ignoring [donation_tier_descriptions] entry '{_ident}': name '{_tier['name']}' "
                     f"matches {len(_matches)} [[donation_tier]] labels, expected exactly 1")
         del c.DONATION_TIER_DESCRIPTIONS[_ident]

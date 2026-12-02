@@ -27,10 +27,27 @@ def test_pending_card_renders_selectable_markup_under_overlay():
     assert 'pe-none' in html
 
 
+def test_pending_card_is_not_keyboard_selectable():
+    html = _render(PENDING)
+    pending_card = html[html.index('Date.now() + 3600'):html.index('Available now')]
+    assert pending_card.count('tabindex="-1" aria-disabled="true"') == 2
+    assert pending_card.count('x-bind:tabindex="open ? null : -1" x-bind:aria-disabled="!open"') == 2
+    assert 'id="amount_extra-120" name="card-amount_extra" class="visually-hidden" value="120" disabled ' \
+           'x-bind:disabled="!open"' in pending_card
+    assert "if (this.getAttribute('aria-disabled') === 'true') { return false; }" in html
+
+
+def test_countdown_shows_days():
+    html = _render({120: {'seconds': 2 * 86400, 'label': 'Opens Oct 22, 12:00 PM EDT'}})
+    assert "(d == 1 ? ' day, ' : ' days, ')" in html
+
+
 def test_open_cards_have_no_countdown():
     html = _render({})
     assert 'Date.now() +' not in html
     assert 'pe-none' not in html
+    assert 'aria-disabled' not in html
+    assert 'disabled ' not in html
     assert 'id="amount_extra-120"' in html
 
 

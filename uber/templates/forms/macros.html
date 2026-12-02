@@ -191,8 +191,10 @@
               get open() { return this.now >= this.deadline },
               get countdown() {
                   let s = Math.max(0, Math.ceil((this.deadline - this.now) / 1000));
-                  let h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = String(s % 60).padStart(2, '0');
-                  return 'Opens in ' + (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + sec;
+                  let d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+                  let sec = String(s % 60).padStart(2, '0');
+                  return 'Opens in ' + (d ? d + (d == 1 ? ' day, ' : ' days, ') : '')
+                      + (d || h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + sec;
               } }"
     x-init="let timer = setInterval(() => { now = Date.now(); if (open) clearInterval(timer); }, 1000)"
     x-bind:class="{ 'pe-none': !open }"
@@ -203,7 +205,7 @@
             {{ opt.name }}{% if opt.price and opt.price|int %}: {{ opt.price|format_currency }}{% endif %}
             {% else %}
               <a href="#" class="card-link stretched-link text-reset text-decoration-none {{ target_field.name }}_card_link"
-                data-value="{{ opt.value }}">
+                data-value="{{ opt.value }}"{% if pending %} tabindex="-1" aria-disabled="true" x-bind:tabindex="open ? null : -1" x-bind:aria-disabled="!open"{% endif %}>
                 {{ opt.name }}</a>{% if opt.price and opt.price|int %}: {{ opt.price|format_currency }}{% endif %}
             {% endif %}
           </label>
@@ -223,8 +225,8 @@
           {% endif %}
         {% else %}
           <a href="#" class="card-link stretched-link text-reset text-decoration-none {{ target_field.name }}_card_link"
-              data-value="{{ opt.value }}">{{ opt.desc|safe }}</a>
-              <input type="radio" id="{{ field_id }}-{{ opt.value }}" name="card-{{ field_id }}" class="visually-hidden" value="{{ opt.value }}" />
+              data-value="{{ opt.value }}"{% if pending %} tabindex="-1" aria-disabled="true" x-bind:tabindex="open ? null : -1" x-bind:aria-disabled="!open"{% endif %}>{{ opt.desc|safe }}</a>
+              <input type="radio" id="{{ field_id }}-{{ opt.value }}" name="card-{{ field_id }}" class="visually-hidden" value="{{ opt.value }}"{% if pending %} disabled x-bind:disabled="!open"{% endif %} />
           {% if pending %}
           <div class="disabled-overlay position-absolute top-0 start-0 h-100 w-100" style="background: rgba(0,0,0,0.66)" x-show="!open">
             <span style="text-shadow: 0px 0px 7px rgba(0, 0, 0, 1);" class="text-center text-white position-absolute w-100 fw-bolder top-50 start-50 translate-middle">
@@ -277,6 +279,9 @@
     $(function () {
         setField_{{ target_field.name }}("{{ target_field.data }}");
         $('.{{ target_field.name }}_card_link').click(function(){
+            {% if pending_opts %}
+            if (this.getAttribute('aria-disabled') === 'true') { return false; }
+            {% endif %}
             setField_{{ target_field.name }}(this.dataset.value);
             return false;
         });

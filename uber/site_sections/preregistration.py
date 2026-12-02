@@ -2924,10 +2924,12 @@ class Root:
     @ajax_gettable
     @requires_account()
     def keepalive(self):
-        # The badge page calls this while a merch tier counts down. The OIDC tool refreshes Keycloak tokens on the way
-        # in, and reading the session extends its idle timeout. Do not add a `session` argument; thousands of open
-        # pages pinging a handler that holds a DB connection would exhaust the pool.
-        # Keycloak can outlive the CherryPy session; without the page's csrf_token the submit would fail anyway.
+        """Keep a badge page's login alive while a merch tier counts down, and report whether it can still submit.
+
+        With OIDC on, the OIDC tool runs two account queries per ping and may refresh Keycloak tokens. Do not add a
+        `session` argument; it would hold a pool connection per ping on top of that. Reading cherrypy.session extends
+        its idle timeout; success needs its csrf_token, because the Keycloak login can outlive it.
+        """
         return {'success': 'csrf_token' in cherrypy.session}
 
     @requires_account(Attendee)

@@ -1,3 +1,5 @@
+import json
+import re
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -26,11 +28,17 @@ def _bonus_pending(monkeypatch, frozen_now):
     monkeypatch.setattr(c, 'DONATION_TIER_OPTS', sorted(c.DONATION_TIERS.items()))
 
 
-def _render(attendee, upgrade_modal, receipt=True):
+def _render(attendee, upgrade_modal, receipt=True, **context):
     forms = load_forms({}, attendee, ['BadgeExtras'])
     template = JinjaEnv.env().get_template('forms/attendee/badge_extras.html')
     return template.render(c=c, attendee=attendee, forms=forms, upgrade_modal=upgrade_modal, read_only=False,
-                           receipt=SimpleNamespace(id='receipt', current_amount_owed=0) if receipt else None)
+                           receipt=SimpleNamespace(id='receipt', current_amount_owed=0) if receipt else None,
+                           **context)
+
+
+def _keepalive_script(html):
+    start = html.index('preregistration/keepalive')
+    return html[html.rindex('<script', 0, start):html.index('</script>', start)]
 
 
 def test_modal_shows_note_card_and_one_keepalive(session, bonus_pending):
@@ -43,6 +51,53 @@ def test_modal_shows_note_card_and_one_keepalive(session, bonus_pending):
 def test_summary_has_no_keepalive(session, bonus_pending):
     html = _render(make_attendee(session, amount_extra=35), upgrade_modal=False)
     assert 'preregistration/keepalive' not in html
+
+
+def test_summary_shows_opening_and_hidden_expired_notice(session, bonus_pending):
+    html = _render(make_attendee(session, amount_extra=35), upgrade_modal=False)
+    assert f'The Bonus Pack opens at {c.merch_opens_phrase(c.BONUS_START)}.' in html
+    assert 'merch-login-expired d-none' in html
+
+
+def test_summary_has_no_opening_note_without_online_payment(monkeypatch, session, bonus_pending):
+    monkeypatch.setattr(type(c), 'ONLINE_PAYMENT_AVAILABLE', property(lambda self: False))
+    html = _render(make_attendee(session, amount_extra=35), upgrade_modal=False)
+    assert 'opens at' not in html
+    assert 'merch-login-expired' not in html
+
+
+def test_no_keepalive_when_merch_is_read_only(session, bonus_pending):
+    html = _render(make_attendee(session, amount_extra=35), upgrade_modal=False, receipt=False,
+                   locked_fields=['amount_extra'])
+    assert 'preregistration/keepalive' not in html
+    assert 'opens at' not in html
+
+
+@pytest.mark.parametrize('days', [1, 30])
+def test_keepalive_delays_are_capped(monkeypatch, session, bonus_pending, frozen_now, days):
+    monkeypatch.setattr(c, 'BONUS_START', frozen_now + timedelta(days=days))
+    script = _keepalive_script(_render(make_attendee(session, amount_extra=35), upgrade_modal=True))
+    plan = json.loads(re.search(r'var plan = (\{.*?\});', script).group(1))
+    assert plan['cap'] <= 2 ** 31 - 1
+    # Every wait goes through one capped setTimeout, so no delay the browser sees exceeds plan.cap.
+    assert script.count('setTimeout(') == 1
+    assert 'Math.min(Math.max(when - Date.now(), 0), plan.cap)' in script
+
+
+def test_keepalive_shows_expired_only_when_logged_out(session, bonus_pending):
+    script = _keepalive_script(_render(make_attendee(session, amount_extra=35), upgrade_modal=True))
+    assert "redirect: 'manual'" in script
+    assert "r.type === 'opaqueredirect'" in script
+    assert 'data.success === false' in script
+    assert 'catch(showExpired)' not in script
+    assert 'catch(retry)' in script
+
+
+def test_keepalive_sends_one_ping_at_a_time(session, bonus_pending):
+    script = _keepalive_script(_render(make_attendee(session, amount_extra=35), upgrade_modal=True))
+    assert 'if (stopped || inflight || Date.now() >= unlockAt) { return; }' in script
+    assert 'inflight = true;' in script
+    assert '.finally(function() { inflight = false; })' in script
 
 
 def test_upgrade_button_shows_when_only_pending_tier_is_higher(monkeypatch, session, bonus_pending):
