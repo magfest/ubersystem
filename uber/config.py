@@ -7,7 +7,6 @@ import math
 import os
 import pycountry
 import pytz
-import random
 import re
 import redis
 import six
@@ -1088,11 +1087,7 @@ class Config(_Overridable):
         return f"{opens:%I:%M %p %Z}".lstrip('0') + f" on {opens:%B} {opens.day}"
 
     def merch_pending_opts(self, values=None):
-        """Return card_select pending_opts for every tier not yet open, limited to `values` when given.
-
-        Seconds count from the server's clock at render. The browser adds them to its own clock, so a device
-        clock that is wrong does not shift the unlock.
-        """
+        """Return card_select pending_opts for every tier not yet open, limited to `values` when given."""
         now = uber.utils.localized_now()
         # One snapshot: a second read of MERCH_TIER_OPENS can miss a tier that opened in between.
         opens_by_price = self.MERCH_TIER_OPENS
@@ -1102,8 +1097,7 @@ class Config(_Overridable):
             if price in sold_out or (values is not None and price not in values):
                 continue
             pending[price] = {
-                # Rounded up plus one second, so the browser never unlocks before the server opens.
-                'seconds': math.ceil((opens - now).total_seconds()) + 1,
+                'opens': opens,
                 'label': f"Opens {opens:%b} {opens.day}, " + f"{opens:%I:%M %p %Z}".lstrip('0'),
                 'phrase': self.merch_opens_phrase(opens),
             }
@@ -1113,37 +1107,10 @@ class Config(_Overridable):
         """Group merch_pending_opts by opening time, earliest first, with tier names in price order."""
         groups = {}
         for price, pending in sorted(pending_opts.items()):
-            group = groups.setdefault(pending['seconds'], {'names': [], 'seconds': pending['seconds'],
-                                                           'phrase': pending['phrase']})
+            group = groups.setdefault(pending['opens'], {'names': [], 'opens': pending['opens'],
+                                                         'phrase': pending['phrase']})
             group['names'].append(self.DONATION_TIERS[price])
-        return [groups[seconds] for seconds in sorted(groups)]
-
-    def merch_keepalive_schedule(self, openings, rng=random):
-        """Return the badge page's keepalive plan, in milliseconds from render, or None when every opening is too close.
-
-        `openings` lists seconds from render, one per opening time. Pings every `gap` keep the CherryPy session and
-        OIDC refresh token alive until the last opening. One final ping lands 60 to 240 seconds before each
-        opening. It checks the login just before opening and refreshes it if the access token has expired. Its jitter
-        spreads those refreshes.
-        """
-        interval = self.MERCH_KEEPALIVE_MINUTES * 60 * 1000
-        opens = sorted(seconds * 1000 for seconds in openings)
-        finals = sorted(final for final in (int(at - rng.uniform(60, 240) * 1000) for at in opens) if final > 0)
-        if not finals:
-            return None
-        # Browsers fire any setTimeout delay above 2^31-1 ms (24.8 days) at once.
-        cap = 24 * 60 * 60 * 1000
-        return {
-            'gap': [min(int(interval * 0.8), cap), min(int(interval * 1.2), cap)],
-            'opens': opens,
-            'finals': finals,
-            'cap': cap,
-            # Retries back off from 15 s, past the seconds a CDN may replay a cached 5xx.
-            # The timeout outlasts a 30 s CDN origin wait.
-            'retry': 15_000,
-            'retries': 3,
-            'timeout': 40_000,
-        }
+        return [groups[opens] for opens in sorted(groups)]
 
     @property
     def FORMATTED_MERCH_TIERS(self):

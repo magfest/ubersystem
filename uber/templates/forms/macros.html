@@ -161,8 +161,8 @@
         icon (optional str): The path for an icon for the card, e.g., ../static/icons/sponsor.png
         link (optional str): The path for a template. If present, a "Read more" link is added to the card that opens that template in a pop-up.
 
-    pending_opts (optional dict): Maps an opt value to {seconds, label} for a card that opens later. The card renders
-        selectable markup under an overlay and unlocks in the browser after `seconds`. The server still rejects it until then.
+    pending_opts (optional dict): Maps an opt value to {label} for a card that opens later. The card renders as
+        disabled with its label, and stays that way until the page is reloaded after it opens.
 
     Note that transform: rotate(0) is used to contain our stretched links to the desired element.
     Don't change it or the "Read More" links won't work.
@@ -183,21 +183,16 @@
 {% endif %}
 <div class="card-group mt-0">
 {% for opt in opts %}
-{% set disabled_card = opt.value in disabled_opts %}
-{% set pending = pending_opts.get(opt.value) if not (disabled_card or is_preview or read_only) else None %}
-  <div class="card {{ target_field.name }}_card {{ text_class }}{% if disabled_card %} disabled-card bg-secondary text-white{% endif %}" style="max-width: {% if opt.price != 0 %}1{% endif %}8rem;"
-    {%- if pending %}
-    x-data="{ deadline: Date.now() + {{ pending.seconds|int }} * 1000, now: Date.now(),
-              get open() { return this.now >= this.deadline } }"
-    x-init="let timer = setInterval(() => { now = Date.now(); if (open) clearInterval(timer); }, 1000)"
-    {%- endif %}>
+{% set pending = pending_opts.get(opt.value) if not (opt.value in disabled_opts or is_preview or read_only) else None %}
+{% set disabled_card = opt.value in disabled_opts or pending %}
+  <div class="card {{ target_field.name }}_card {{ text_class }}{% if disabled_card %} disabled-card bg-secondary text-white{% endif %}" style="max-width: {% if opt.price != 0 %}1{% endif %}8rem;">
       <div class="card-header" style="transform: rotate(0);">
           <label for="{{ field_id }}-{{ opt.value }}" class="h5 card-title mb-0 text-nowrap">
             {% if disabled_card or is_preview or read_only %}
             {{ opt.name }}<br/>{% if opt.price and opt.price|int %}{{ opt.price|format_currency }}{% else %}&nbsp;{% endif %}
             {% else %}
-              <a href="#" class="card-link stretched-link text-reset text-decoration-none {{ target_field.name }}_card_link{% if pending %} pe-none{% endif %}"
-                data-value="{{ opt.value }}"{% if pending %} tabindex="-1" aria-disabled="true" x-bind:tabindex="open ? null : -1" x-bind:aria-disabled="!open" x-bind:class="{ 'pe-none': !open }"{% endif %}>
+              <a href="#" class="card-link stretched-link text-reset text-decoration-none {{ target_field.name }}_card_link"
+                data-value="{{ opt.value }}">
                 {{ opt.name }}</a><br/>{% if opt.price and opt.price|int %}{{ opt.price|format_currency }}{% else %}&nbsp;{% endif %}
             {% endif %}
           </label>
@@ -210,23 +205,21 @@
           {{ opt.desc|safe }}
           {% if disabled_card %}
           <div class="disabled-overlay position-absolute top-0 start-0 h-100 w-100" style="background: rgba(0,0,0,0.66)">
+            {% if pending %}
+            <span class="text-center position-absolute w-100 fw-bolder top-50 start-50 translate-middle">
+              <span class="d-inline-block bg-dark rounded px-2 py-1">{{ pending.label }}</span>
+            </span>
+            {% else %}
             <span style="text-shadow: 0px 0px 7px rgba(0, 0, 0, 1);" class="text-uppercase text-center position-absolute w-100 fw-bolder top-50 start-50 translate-middle h2">
               {{ disabled_card_text }}
             </span>
+            {% endif %}
           </div>
           {% endif %}
         {% else %}
-          <a href="#" class="card-link stretched-link text-reset text-decoration-none {{ target_field.name }}_card_link{% if pending %} pe-none{% endif %}"
-              data-value="{{ opt.value }}"{% if pending %} tabindex="-1" aria-disabled="true" x-bind:tabindex="open ? null : -1" x-bind:aria-disabled="!open" x-bind:class="{ 'pe-none': !open }"{% endif %}>{{ opt.desc|safe }}</a>
-              <input type="radio" id="{{ field_id }}-{{ opt.value }}" name="card-{{ field_id }}" class="visually-hidden" value="{{ opt.value }}"{% if pending %} disabled x-bind:disabled="!open"{% endif %} />
-          {% if pending %}
-          <div class="disabled-overlay position-absolute top-0 start-0 h-100 w-100" style="background: rgba(0,0,0,0.66)" x-show="!open">
-            <span style="text-shadow: 0px 0px 7px rgba(0, 0, 0, 1);" class="text-center text-white position-absolute w-100 fw-bolder top-50 start-50 translate-middle">
-              <span class="d-inline-block bg-dark rounded px-2 py-1">{{ pending.label }}</span>
-            </span>
-          </div>
-          <div class="badge bg-success mt-2" x-show="open" style="display: none;">Available now</div>
-          {% endif %}
+          <a href="#" class="card-link stretched-link text-reset text-decoration-none {{ target_field.name }}_card_link"
+              data-value="{{ opt.value }}">{{ opt.desc|safe }}</a>
+              <input type="radio" id="{{ field_id }}-{{ opt.value }}" name="card-{{ field_id }}" class="visually-hidden" value="{{ opt.value }}" />
         {% endif %}
       </div>
       {% if opt.link %}
@@ -271,9 +264,6 @@
     $(function () {
         setField_{{ target_field.name }}("{{ target_field.data }}");
         $('.{{ target_field.name }}_card_link').click(function(){
-            {% if pending_opts %}
-            if (this.getAttribute('aria-disabled') === 'true') { return false; }
-            {% endif %}
             setField_{{ target_field.name }}(this.dataset.value);
             return false;
         });

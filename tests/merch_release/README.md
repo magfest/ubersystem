@@ -1,6 +1,6 @@
 # Merch release-time tests
 
-Tests for the kick-in level opening time, the countdown card, and the keepalive. This directory has its own
+Tests for the kick-in level opening time, and the card shown before it opens. This directory has its own
 conftest and does not use `tests/uber/conftest.py`, which errors in setup as of October 2026.
 
 ```bash
