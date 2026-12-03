@@ -693,6 +693,10 @@ def process_terminal_sale(workstation_num, terminal_id, model_id=None, pickup_gr
                 return
         c.REDIS_STORE.hset(c.REDIS_PREFIX + 'spin_terminal_txns:' + terminal_id, 'intent_id', payment_request.intent.id)
 
+        # Saved before the sale goes out so a lost response can be reconciled by check_terminal_payment
+        session.add_all(payment_request.get_receipt_items_to_add())
+        session.commit()
+
         response = payment_request.send_sale_txn()
 
         if response:
