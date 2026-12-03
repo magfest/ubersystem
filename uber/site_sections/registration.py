@@ -29,6 +29,7 @@ from uber.forms import load_forms
 from uber.models import (AccessTracking, Attendee, AttendeeAccount, AdminAccount, BadgeInfo, Email, EscalationTicket, Group, Job,
                          PageViewTracking, TxnRequestTracking, PasswordReset, PrintJob, PromoCode, PromoCodeGroup, ReportTracking,
                          Sale, Session, Shift, Tracking, ReceiptTransaction, WorkstationAssignment)
+from uber.site_sections.badge_printing import pre_print_check
 from uber.site_sections.preregistration import check_if_can_reg
 from uber.utils import add_opt, check, check_pii_consent, get_page, hour_day_format, \
     localized_now, Order, validate_model, normalize_email_legacy, SignNowRequest
@@ -795,7 +796,6 @@ class Root:
     @check_for_encrypted_badge_num
     @ajax
     def print_badge(self, session, message='', printer_id='', **params):
-        from uber.site_sections.badge_printing import pre_print_check
         id = params.get('id', None)
 
         if id in [None, '', 'None']:
@@ -844,7 +844,6 @@ class Root:
 
     @ajax
     def print_and_check_in_badges(self, session, message='', printer_id='', minor_printer_id='', **params):
-        from uber.site_sections.badge_printing import pre_print_check
         id = params.get('id', None)
 
         pickup_group = session.badge_pickup_group(id)
@@ -940,10 +939,10 @@ class Root:
         checked_in = {}
 
         for attendee in attendees:
-            _, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
-            if message and not pickup_group_id:
+            print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, checking_in=True)
+            if not print_id and not pickup_group_id:
                 return {'success': False, 'message': message}
-            elif message:
+            elif not print_id:
                 printer_messages.append(f"There was a problem with printing {attendee.full_name}'s "
                                         f"badge: {message}")
             else:
