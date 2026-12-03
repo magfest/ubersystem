@@ -47,12 +47,12 @@ def test_postponed_tier_rejects_as_sold_out(monkeypatch, bonus_pending):
 
 
 def test_paid_downgrade_rejected(merch_tiers, frozen_now):
-    with pytest.raises(ValidationError, match='downgrades are not available'):
+    with pytest.raises(ValidationError, match='Downgrades are not available'):
         upgrade_sold_out(_form(amount_extra=120), _field(99))
 
 
 def test_paid_downgrade_to_nothing_rejected(merch_tiers, frozen_now):
-    with pytest.raises(ValidationError, match='downgrades are not available'):
+    with pytest.raises(ValidationError, match='Downgrades are not available'):
         upgrade_sold_out(_form(amount_extra=35), _field(0))
 
 
@@ -84,7 +84,7 @@ def test_paid_downgrade_rejected_through_validate_model(session, merch_tiers, fr
     assert not attendee.active_receipt
     forms = load_forms({'amount_extra': '0'}, attendee, ['BadgeExtras'])
     errors = validate_model(session, forms, attendee) or {}
-    assert any('downgrades are not available' in message for messages in errors.values() for message in messages)
+    assert any('Downgrades are not available' in message for messages in errors.values() for message in messages)
 
 
 def test_validator_survives_opening_between_reads(monkeypatch, merch_tiers, frozen_now):

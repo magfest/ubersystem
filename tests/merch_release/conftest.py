@@ -1,7 +1,7 @@
 """Pytest fixtures for the merch release-time tests.
 
-Independent of tests/uber/conftest.py, which errors in setup on main. Most tests here need no database.
-Tests that request `session` need DB_CONNECTION_STRING pointing at uber_test_merch before pytest starts;
+Independent of tests/uber/conftest.py, which errors in setup as of October 2026. Tests that request `session`
+or `request_session` need DB_CONNECTION_STRING pointing at uber_test_merch before pytest starts;
 uber.config reads it at import time.
 """
 
@@ -13,6 +13,7 @@ import pytest
 TEST_DB_NAME = 'uber_test_merch'
 EXPECTED_DSN = f'postgresql://uber_db:uber_db@db:5432/{TEST_DB_NAME}'
 
+# 120 is standalone and priced inside the ladder, so tests cover both nesting rules.
 LADDER = {0: 'No thanks', 35: 'T-Shirt', 99: 'Supporter Pack', 120: 'Bonus Pack', 200: 'Season Pass'}
 LEVELS = {'SHIRT': 35, 'SUPPORTER': 99, 'SEASON': 200, 'BONUS': 120}
 
@@ -50,10 +51,10 @@ def _install_ladder(monkeypatch):
 
 @pytest.fixture
 def merch_tiers(monkeypatch):
+    """Install the ladder with SOLD_OUT_MERCH_TIERS stubbed empty, so no stock or config check runs."""
     from uber.config import c
 
     _install_ladder(monkeypatch)
-    # The real property counts stock in the database.
     monkeypatch.setattr(type(c), 'SOLD_OUT_MERCH_TIERS', property(lambda self: []))
     return dict(LADDER)
 

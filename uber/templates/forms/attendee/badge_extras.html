@@ -124,7 +124,7 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
         <div class="form-text">
             {% for price, name in c.DONATION_TIERS.items() if price > attendee.amount_extra %}
             {% if price in c.STANDALONE_DONATION_TIERS %}
-            <div x-show="amount_extra == {{ price }}">The {{ name }} replaces your {{ current_name }}. You'll pay the difference.</div>
+            <div x-show="amount_extra == {{ price }}">The {{ name }} replaces your {{ current_name }}. You'll pay only the difference.</div>
             {% elif attendee.amount_extra in c.STANDALONE_DONATION_TIERS %}
             <div x-show="amount_extra == {{ price }}">This replaces your {{ current_name }}. You will no longer receive the {{ current_name }} items.</div>
             {% endif %}

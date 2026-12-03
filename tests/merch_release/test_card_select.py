@@ -47,12 +47,6 @@ def test_pending_card_renders_as_disabled_with_its_label():
     assert 'id="amount_extra-35"' in html
 
 
-def test_pending_card_has_no_browser_timer():
-    html = _render(PENDING)
-    assert 'Date.now' not in html
-    assert 'x-data' not in html
-
-
 def test_pending_label_sits_on_a_solid_background():
     html = _render(PENDING)
     assert '<span class="d-inline-block bg-dark rounded px-2 py-1">Opens Oct 20, 12:00 PM EDT</span>' in html

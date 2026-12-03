@@ -246,6 +246,7 @@ def shirt_size_sold_out(form, field):
 
 @BadgeExtras.new_or_changed('amount_extra')
 def upgrade_sold_out(form, field):
+    """Reject a merch tier that is sold out, not open yet, or below the tier a paid attendee holds."""
     if form.is_admin:
         return
 
@@ -261,7 +262,7 @@ def upgrade_sold_out(form, field):
     current = attendee.orig_value_of('amount_extra')
     if not attendee.is_new and not attendee.is_unpaid and (field.data or 0) < (current or 0):
         # Attendee.available_amount_extra_opts hides lower tiers from paid attendees; this rejects a crafted submit.
-        raise ValidationError("Merch upgrades are final; downgrades are not available.")
+        raise ValidationError("Merch upgrades are final. Downgrades are not available.")
 
 
 @BadgeExtras.field_validation('badge_type_single')

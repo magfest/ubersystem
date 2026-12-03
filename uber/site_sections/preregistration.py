@@ -101,13 +101,15 @@ def _merch_change_error(session, form, attendee, check_stock=True):
     """Return why this non-admin submit may not set the attendee's amount_extra, or '' when it may.
 
     Call it before populating the attendee. It runs the BadgeExtras validators that purchase_upgrades runs and
-    reports only their amount_extra errors; the page validates the other fields before submit.
+    reports only their amount_extra errors; the page validates the other fields before submit. Carts pass
+    check_stock=False and count stock once for every badge in the cart.
     """
     price = form.amount_extra.data
     if not attendee.is_new and price == attendee.amount_extra:
         return ''
 
-    # validate_model adds the attendee to the session; a refused or transient model must not be saved with it.
+    # validate_model adds new objects to the session. Remove them so a refused change is never saved; the handler
+    # adds the attendee itself when the save goes ahead.
     already_pending = set(session.new)
     errors = validate_model(session, {'badge_extras': form}, attendee, create_preview_model=False) or {}
     for obj in set(session.new) - already_pending:
@@ -1532,6 +1534,8 @@ class Root:
 
         stock_error = _merch_stock_error(session, merch_purchases, name_badge=True)
         if stock_error:
+            # Drops every row added above. The cart stays in PreregCart.unpaid_preregs, and the payment intent is
+            # never confirmed because the page gets an error instead of it.
             session.rollback()
             return {'error': stock_error}
 
@@ -2749,17 +2753,17 @@ class Root:
 
         merch_error = ''
         if cherrypy.request.method == 'POST':
-            # populate_obj applies a locked field whose stored value is 0, so locked paid fields keep the held value.
-            badge_extras_locked = forms['badge_extras'].get_non_admin_locked_fields(attendee)
+            locked = {name for form in forms.values() for name in form.get_non_admin_locked_fields(attendee)}
+            # populate_obj keeps a locked field only when its stored value is truthy. A locked $0 merch or donation
+            # would take the submitted value, so reset those fields to what the attendee holds.
             for name in ('amount_extra', 'extra_donation'):
-                if name in badge_extras_locked:
+                if name in locked:
                     forms['badge_extras'][name].data = getattr(attendee, name)
 
             merch_error = _merch_change_error(session, forms['badge_extras'], attendee)
             message = merch_error or message
             if receipt and not merch_error:
-                # populate_obj skips locked fields, so the receipt must skip them too or it bills a change never made.
-                locked = {name for form in forms.values() for name in form.get_non_admin_locked_fields(attendee)}
+                # The receipt must ignore locked fields too, or it bills a change populate_obj never makes.
                 ReceiptManager.auto_update_receipt(session, attendee, receipt,
                                                    {key: val for key, val in params.items() if key not in locked})
 

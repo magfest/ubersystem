@@ -461,7 +461,7 @@ class Root:
         """
         Generate a list of attendee emails for everyone who receives the selected kick-in level.
 
-        Matches Attendee.held_donation_tiers: higher levels include lower ones, except standalone levels, which
+        Matches Attendee.held_donation_tiers: higher levels include lower ones, except standalone tiers, which
         only their own buyers receive.
         """
         if 'amount_extra' not in params:

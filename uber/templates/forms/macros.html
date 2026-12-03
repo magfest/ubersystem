@@ -161,8 +161,10 @@
         icon (optional str): The path for an icon for the card, e.g., ../static/icons/sponsor.png
         link (optional str): The path for a template. If present, a "Read more" link is added to the card that opens that template in a pop-up.
 
-    pending_opts (optional dict): Maps an opt value to {label} for a card that opens later. The card renders as
-        disabled with its label, and stays that way until the page is reloaded after it opens.
+    pending_opts (optional dict): Maps an opt value to {'label': str} for a card that opens later. The card renders
+        as disabled with its label, and stays that way until the page is reloaded after it opens.
+
+    The price sits on its own line under the name. Unpriced cards hold that line with &nbsp; so headers line up.
 
     Note that transform: rotate(0) is used to contain our stretched links to the desired element.
     Don't change it or the "Read More" links won't work.

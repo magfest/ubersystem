@@ -889,8 +889,8 @@ class Config(_Overridable):
 
     @property
     def KICKIN_LEVELS(self):
-        # A level of 0 means "not configured". Its matrix key would be 0, the "No thanks" price, and a stock set
-        # on it would count everyone without merch and mark "No thanks" sold out.
+        # A level is a config name (SHIRT_LEVEL, SHIRT_START); a tier is its price, the key used everywhere else.
+        # A level set to 0 is off. Keeping it would key kickin_stock_matrix on the "No thanks" price.
         return [level for level in ['SHIRT', 'SUPPORTER', 'SEASON', 'BONUS'] if getattr(self, level + "_LEVEL", 0) != 0]
 
     @property
@@ -1020,6 +1020,7 @@ class Config(_Overridable):
     @request_cached_property
     def SOLD_OUT_MERCH_TIERS(self):
         # Cached per request: one stock snapshot per page. Purchase handlers re-count live before they commit.
+        # Also lists INCOMPLETE_TIMED_MERCH_TIERS, which attendees see as Sold Out with nothing logged.
         incomplete = self.INCOMPLETE_TIMED_MERCH_TIERS
         return incomplete + [price for price in self._stocked_out_merch_tiers() if price not in incomplete]
 
@@ -1038,7 +1039,11 @@ class Config(_Overridable):
 
     @property
     def INCOMPLETE_TIMED_MERCH_TIERS(self):
-        """Return prices of levels with a <level>_start but no [[donation_tier]] label or card. They are not sold."""
+        """Return prices of timed levels missing a [[donation_tier]] label or a [donation_tier_descriptions] entry.
+
+        The pending card needs both, so these tiers are not sold. Levels without a <level>_start keep selling
+        without a description entry.
+        """
         incomplete = []
         for level in self.KICKIN_LEVELS:
             price = getattr(self, level + '_LEVEL')
@@ -1068,7 +1073,7 @@ class Config(_Overridable):
 
     @property
     def MERCH_TIER_OPENS(self):
-        # Evaluated per request, not at import, so a level opens at its <level>_start without a restart.
+        # Reads the clock on every access, so a level opens at its <level>_start without a restart.
         now = uber.utils.localized_now()
         opens = {}
         for level in self.KICKIN_LEVELS:
@@ -1088,8 +1093,7 @@ class Config(_Overridable):
 
     def merch_pending_opts(self, values=None):
         """Return card_select pending_opts for every tier not yet open, limited to `values` when given."""
-        now = uber.utils.localized_now()
-        # One snapshot: a second read of MERCH_TIER_OPENS can miss a tier that opened in between.
+        # Read MERCH_TIER_OPENS once; a second read can drop a tier that opened in between.
         opens_by_price = self.MERCH_TIER_OPENS
         sold_out = self.SOLD_OUT_MERCH_TIERS
         pending = {}

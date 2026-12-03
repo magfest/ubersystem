@@ -226,7 +226,7 @@ def test_free_cart(monkeypatch, request_session, merch_tiers, frozen_now, accoun
         handler(preregistration.Root(), request_session)
 
     url = redirect.value.urls[0]
-    _assert_outcome(state, url.replace('+', ' ').replace('%20', ' '), 'paid_preregistrations' in url)
+    _assert_outcome(state, unquote_plus(url), 'paid_preregistrations' in url)
     assert bool(request_session.get(Attendee, attendee.id)) is (state == 'open')
     if state != 'open':
         assert EDIT_HINT in unquote_plus(url)
@@ -267,8 +267,6 @@ def test_second_buyer_refused_at_stock_one(monkeypatch, request_session, merch_t
     assert 'sold out' in _purchase(monkeypatch, request_session, second)['error']
     request_session.expire_all()
     assert request_session.get(Attendee, second.id).amount_extra == 35
-
-
 
 
 @pytest.mark.parametrize('room', [True, False])

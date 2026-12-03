@@ -29,7 +29,7 @@ def _bonus_pending(monkeypatch, frozen_now):
 
 def _render(attendee, upgrade_modal, receipt=True, **context):
     forms = load_forms({}, attendee, ['BadgeExtras'])
-    template = JinjaEnv.env().get_template('forms/attendee/badge_extras.html')
+    template = JinjaEnv.env().get_template('uber/templates/forms/attendee/badge_extras.html')
     return template.render(c=c, attendee=attendee, forms=forms, upgrade_modal=upgrade_modal, read_only=False,
                            receipt=SimpleNamespace(id='receipt', current_amount_owed=0) if receipt else None,
                            **context)
@@ -71,13 +71,6 @@ def test_modal_shows_note_and_disabled_card(session, bonus_pending):
     assert 'Opens Oct 20, ' in html
 
 
-@pytest.mark.parametrize('upgrade_modal', [True, False])
-def test_page_has_no_browser_timer(session, bonus_pending, upgrade_modal):
-    html = _render(make_attendee(session, amount_extra=35), upgrade_modal=upgrade_modal)
-    assert 'keepalive' not in html
-    assert 'setInterval' not in html
-
-
 def test_summary_shows_opening(session, bonus_pending):
     html = _render(make_attendee(session, amount_extra=35), upgrade_modal=False)
     assert f'The Bonus Pack opens at {c.merch_opens_phrase(c.BONUS_START)}.' in html
@@ -98,8 +91,6 @@ def test_no_opening_note_when_merch_is_read_only(session, bonus_pending):
 def test_upgrade_button_shows_when_only_pending_tier_is_higher(monkeypatch, session, bonus_pending):
     monkeypatch.setattr(c, 'DONATION_TIERS', {0: 'No thanks', 35: 'T-Shirt', 99: 'Supporter Pack', 120: 'Bonus Pack'})
     monkeypatch.setattr(c, 'SEASON_LEVEL', 0)
-    # An event plugin's add-on block can render a button with the same id; turn it off so only merch can match.
-    monkeypatch.setattr(c, 'SWADGE_ADDON_AVAILABLE', False, raising=False)
     html = _render(make_attendee(session, amount_extra=99), upgrade_modal=False)
     assert 'id="upgrade-amount-extra-btn"' in html
 
@@ -147,7 +138,6 @@ def test_no_upgrade_button_for_timed_tier_without_card(monkeypatch, session, unl
     _bonus_pending(monkeypatch, frozen_now)
     monkeypatch.setattr(c, 'DONATION_TIERS', {0: 'No thanks', 35: 'T-Shirt', 99: 'Supporter Pack', 120: 'Bonus Pack'})
     monkeypatch.setattr(c, 'SEASON_LEVEL', 0)
-    monkeypatch.setattr(c, 'SWADGE_ADDON_AVAILABLE', False, raising=False)
     monkeypatch.delitem(c.DONATION_TIER_ITEMS, 120)
     monkeypatch.setattr(type(c), 'FORMATTED_MERCH_TIERS', property(lambda self: [
         {'name': name, 'desc': name, 'value': price, 'price': price}

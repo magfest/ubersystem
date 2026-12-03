@@ -108,9 +108,9 @@ def test_pending_opts_survive_opening_between_reads(monkeypatch, merch_tiers, fr
 
     opens = frozen_now + timedelta(hours=1)
     monkeypatch.setattr(c, 'BONUS_START', opens)
-    times = iter([frozen_now, frozen_now] + [opens + timedelta(seconds=1)] * 20)
+    times = iter([frozen_now] + [opens + timedelta(seconds=1)] * 20)
     monkeypatch.setattr(uber.utils, 'localized_now', lambda: next(times))
-    # Both clock reads come before the opening; a later read must not drop the tier from the result.
+    # Only the first clock read is before the opening; a later read must not drop the tier from the result.
     pending = c.merch_pending_opts()
     assert list(pending) == [120]
     assert pending[120]['opens'] == opens
