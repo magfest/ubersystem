@@ -1196,7 +1196,7 @@ class SpinTerminalRequest(TransactionRequest):
             log.error(f"Error while processing terminal sale for transaction {self.tracking_id}: {error_message}")
             c.REDIS_STORE.hset(c.REDIS_PREFIX + 'spin_terminal_txns:' + self.terminal_id, 'last_error', error_message)
 
-    def process_sale_response(self, session, response):
+    def process_sale_response(self, session, response, retried=False):
         from uber.models import ReceiptTransaction
 
         try:
@@ -1211,7 +1211,13 @@ class SpinTerminalRequest(TransactionRequest):
             session.add_all(receipt_items_to_add)
         session.commit()
 
-        self.check_retry_sale(session, response_json)
+        is_duplicate = not self.api_response_successful(response_json) and \
+            not spin_rest_utils.no_retry_error(response_json)
+        if is_duplicate and not retried:
+            retry_response = self.retry_sale(session)
+            if retry_response is not None:
+                self.process_sale_response(session, retry_response, retried=True)
+            return
 
         if not self.api_response_successful(response_json):
             self.log_api_response(response_json)
@@ -1327,27 +1333,41 @@ class SpinTerminalRequest(TransactionRequest):
             receipt_html=receipt_html
             )
 
-    @handle_api_call
-    def check_retry_sale(self, session, response_json):
+    def retry_sale(self, session):
+        """Resends a sale the terminal rejected for a duplicate reference ID, under a new reference ID."""
+        from time import sleep
         from uber.models import ReceiptTransaction, TxnRequestTracking
 
-        if spin_rest_utils.no_retry_error(response_json):
-            return
-        session.commit()
+        status_key = c.REDIS_PREFIX + 'spin_terminal_txns:' + self.terminal_id
         new_tracker = TxnRequestTracking(incr_id=session.scalar(TxnRequestTracking.incr_id_seq.next_value()),
                                          workstation_num=self.tracker.workstation_num,
                                          terminal_id=self.tracker.terminal_id,
                                          fk_id=self.tracker.fk_id,
                                          who=self.tracker.who)
-        self.tracker = new_tracker
-        new_intent_id = self.intent_id_from_txn_tracker(self.tracker)
-        matching_txns = session.query(ReceiptTransaction).filter_by(intent_id=self.intent.id)
-        for txn in matching_txns:
+        session.add(new_tracker)
+        new_intent_id = self.intent_id_from_txn_tracker(new_tracker)
+        for txn in session.query(ReceiptTransaction).filter_by(intent_id=self.intent.id):
             txn.intent_id = new_intent_id
             session.add(txn)
-        session.commit()
 
-        return self.retry_if_busy(self.send_sale_txn)
+        self.tracker = new_tracker
+        self.ref_id = new_intent_id
+        self.intent.id = self.intent['id'] = new_intent_id
+        session.commit()
+        c.REDIS_STORE.hset(status_key, 'tracking_id', new_tracker.id)
+        c.REDIS_STORE.hset(status_key, 'intent_id', new_intent_id)
+
+        response = self.send_sale_txn()
+        while response is not None and self.error_message_from_response(response.json()) == 'busy':
+            sleep(1)
+            response = self.send_sale_txn()
+
+        if response is None:
+            error = self.error_message or 'Terminal request timed out or was interrupted'
+            new_tracker.internal_error = error
+            c.REDIS_STORE.hset(status_key, 'last_error', error)
+            session.commit()
+        return response
 
     @handle_api_call
     def send_void_txn(self):
