@@ -281,13 +281,13 @@ class Root:
 
         if attendee.group and attendee.paid == c.PAID_BY_GROUP and attendee.group.amount_unpaid:
             return {
-                "error": {'': ['This attendee\'s group has an outstanding balance of ${}.'.format(
+                "error": {'': ['This attendee\'s group has an outstanding balance of {}.'.format(
                     format_currency(attendee.group.amount_unpaid))]}
                     }
 
         if attendee.amount_unpaid_if_valid:
             return {
-                "error": {'': ['This attendee has an outstanding balance of ${}.'.format(
+                "error": {'': ['This attendee has an outstanding balance of {}.'.format(
                     format_currency(attendee.amount_unpaid_if_valid))]}
                     }
 
