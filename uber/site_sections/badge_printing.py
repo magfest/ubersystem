@@ -3,6 +3,8 @@ import math
 
 from datetime import datetime
 
+from pytz import UTC
+
 from uber.config import c
 from uber.custom_tags import time_day_local
 from uber.decorators import ajax, ajax_gettable, all_renderable, not_site_mappable
