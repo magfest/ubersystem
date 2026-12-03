@@ -1,6 +1,8 @@
 import re
 from types import SimpleNamespace
 
+import pytest
+
 from uber.config import c
 from uber.jinja import JinjaEnv
 
@@ -20,6 +22,21 @@ def _render(pending, disabled=()):
 PENDING = {120: {'seconds': 3600, 'label': 'Opens Oct 20, 12:00 PM EDT'}}
 
 
+def _headers(html):
+    return [re.sub(r'<(?!br)[^>]+>', '', label).split() for label in re.findall(r'<label[^>]*card-title[^>]*>(.*?)</label>', html, re.S)]
+
+
+@pytest.mark.parametrize('disabled', [(), (0, 35)])
+def test_price_is_always_on_its_own_line(disabled):
+    field = SimpleNamespace(id='amount_extra', name='amount_extra', label=SimpleNamespace(text='Merch'),
+                            flags=SimpleNamespace(required=False), description='')
+    opts = [{'name': 'No thanks', 'desc': 'None', 'value': 0, 'price': 0},
+            {'name': 'T-Shirt', 'desc': 'A shirt', 'value': 35, 'price': 35}]
+    html = JinjaEnv.env().from_string(TEMPLATE).render(c=c, field=field, opts=opts, disabled=list(disabled),
+                                                       pending={})
+    assert _headers(html) == [['No', 'thanks<br/>&nbsp;'], ['T-Shirt<br/>$35']]
+
+
 def test_pending_card_renders_selectable_markup_under_overlay():
     html = _render(PENDING)
     assert 'id="amount_extra-120"' in html
@@ -33,6 +50,11 @@ def test_pending_card_keeps_its_details_link_clickable():
     card = re.search(r'<div class="card amount_extra_card[^"]*"', html).group(0)
     assert 'pe-none' not in card
     assert html.count("x-bind:class=\"{ 'pe-none': !open }\"") == 2
+
+
+def test_pending_label_sits_on_a_solid_background():
+    html = _render(PENDING)
+    assert '<span class="d-inline-block bg-dark rounded px-2 py-1">Opens Oct 20, 12:00 PM EDT</span>' in html
 
 
 def test_pending_card_is_not_keyboard_selectable():

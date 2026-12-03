@@ -254,6 +254,18 @@ def test_summary_for_four_packs_at_one_time(session, four_packs_at_noon):
         f'The T-Shirt, Supporter Pack, Bonus Pack, and Season Pass open at {c.merch_opens_phrase(c.BONUS_START)}.']
 
 
+def test_held_tier_is_not_shown_as_pending(session, four_packs_at_noon):
+    attendee = make_attendee(session, amount_extra=99)
+    phrase = c.merch_opens_phrase(c.BONUS_START)
+
+    modal = _render(attendee, upgrade_modal=True)
+    assert _lines(_note(modal))[0].startswith(f'The Bonus Pack and Season Pass open at {phrase}')
+    assert modal.count('Opens Oct 20, ') == 2
+
+    summary = _summary(_render(attendee, upgrade_modal=False))
+    assert _lines(summary) == [f'The Bonus Pack and Season Pass open at {phrase}.']
+
+
 def test_keepalive_runs_to_the_last_opening(session, shirt_a_day_later):
     html = _render(make_attendee(session, amount_extra=0), upgrade_modal=True)
     plan = _keepalive_plan(html)
