@@ -11,7 +11,7 @@ from uber.models import AdminAccount, Attendee, PrintJob, ReceiptItem
 from uber.utils import localized_now
 
 
-def pre_print_check(session, attendee, printer_id, dry_run=False, **params):
+def pre_print_check(session, attendee, printer_id, dry_run=False, checking_in=False, **params):
     fee_amount = params.get('fee_amount', 0)
     free_reprint = params.get('free_reprint')
     reprint_reason = params.get('reprint_reason')
@@ -28,7 +28,8 @@ def pre_print_check(session, attendee, printer_id, dry_run=False, **params):
                                                   printer_id,
                                                   params.get('reg_station', cherrypy.session.get('reg_station')),
                                                   fee_amount,
-                                                  dry_run)
+                                                  dry_run,
+                                                  checking_in=checking_in)
     if errors:
         return None, "<br>".join(errors)
 
@@ -151,6 +152,7 @@ class Root:
             session.commit()
             session.refresh(attendee)
 
+        params.pop('checking_in', None)
         print_id, message = pre_print_check(session, attendee, printer_id, dry_run=False, **params)
 
         if print_id:

@@ -820,7 +820,8 @@ class Root:
                     'message': "Your workstation has no printers assigned, "
                     "so we can't tell how to handle this minor's badge."}
 
-        print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
+        params.pop('checking_in', None)
+        print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, checking_in=True, **params)
 
         if not print_id:
             return {'success': False, 'message': message}
@@ -837,7 +838,7 @@ class Root:
             else:
                 return {'success': True, 'minor_check': True}
         else:
-            session.add_to_print_queue(attendee, printer_id, cherrypy.session.get('reg_station'))
+            session.add_to_print_queue(attendee, printer_id, cherrypy.session.get('reg_station'), checking_in=True)
             session.commit()
             return {'success': True, 'message': message + f" {attendee.full_name} successfully checked in."}
 
@@ -866,8 +867,10 @@ class Root:
         cherrypy.session['cart_success_list'] = []
         cherrypy.session['cart_printer_error_list'] = []
 
+        params.pop('checking_in', None)
         for attendee in pickup_group.check_inable_attendees:
-            print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
+            print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, checking_in=True,
+                                                **params)
 
             if not print_id:
                 printer_messages.append(f"There was a problem with printing {attendee.full_name}'s badge: {message}")
