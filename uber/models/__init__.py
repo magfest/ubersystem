@@ -1654,7 +1654,8 @@ class UberSession(sqlalchemy.orm.Session):
                 self.delete(code)
                 pc_group.promo_codes.remove(code)
 
-        def add_to_print_queue(self, attendee, printer_id, reg_station, print_fee=None, dry_run=False):
+        def add_to_print_queue(self, attendee, printer_id, reg_station, print_fee=None, dry_run=False,
+                               checking_in=False):
             from uber.models import PrintJob
             fields = [
                     'badge_printed_name',
@@ -1677,7 +1678,7 @@ class UberSession(sqlalchemy.orm.Session):
                 errors.append("Attendee is missing a date of birth.")
             elif not attendee.age_now_or_at_con:
                 errors.append("Attendee's date of birth is not recognized as a date.")
-            elif not attendee.checked_in and not c.HAS_REG_ADMIN_ACCESS:
+            elif not attendee.checked_in and not checking_in and not c.HAS_REG_ADMIN_ACCESS:
                 errors.append("This attendee is not checked in yet.")
 
             attendee_fields = attendee.to_dict(fields)

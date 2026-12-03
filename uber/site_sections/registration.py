@@ -29,6 +29,7 @@ from uber.forms import load_forms
 from uber.models import (AccessTracking, Attendee, AttendeeAccount, AdminAccount, BadgeInfo, Email, EscalationTicket, Group, Job,
                          PageViewTracking, TxnRequestTracking, PasswordReset, PrintJob, PromoCode, PromoCodeGroup, ReportTracking,
                          Sale, Session, Shift, Tracking, ReceiptTransaction, WorkstationAssignment)
+from uber.site_sections.badge_printing import pre_print_check
 from uber.site_sections.preregistration import check_if_can_reg
 from uber.utils import add_opt, check, check_pii_consent, get_page, hour_day_format, \
     localized_now, Order, validate_model, normalize_email_legacy, SignNowRequest
@@ -280,13 +281,13 @@ class Root:
 
         if attendee.group and attendee.paid == c.PAID_BY_GROUP and attendee.group.amount_unpaid:
             return {
-                "error": {'': ['This attendee\'s group has an outstanding balance of ${}.'.format(
+                "error": {'': ['This attendee\'s group has an outstanding balance of {}.'.format(
                     format_currency(attendee.group.amount_unpaid))]}
                     }
 
         if attendee.amount_unpaid_if_valid:
             return {
-                "error": {'': ['This attendee has an outstanding balance of ${}.'.format(
+                "error": {'': ['This attendee has an outstanding balance of {}.'.format(
                     format_currency(attendee.amount_unpaid_if_valid))]}
                     }
 
@@ -795,7 +796,6 @@ class Root:
     @check_for_encrypted_badge_num
     @ajax
     def print_badge(self, session, message='', printer_id='', **params):
-        from uber.site_sections.badge_printing import pre_print_check
         id = params.get('id', None)
 
         if id in [None, '', 'None']:
@@ -820,7 +820,8 @@ class Root:
                     'message': "Your workstation has no printers assigned, "
                     "so we can't tell how to handle this minor's badge."}
 
-        print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
+        params.pop('checking_in', None)
+        print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, checking_in=True, **params)
 
         if not print_id:
             return {'success': False, 'message': message}
@@ -837,13 +838,12 @@ class Root:
             else:
                 return {'success': True, 'minor_check': True}
         else:
-            session.add_to_print_queue(attendee, printer_id, cherrypy.session.get('reg_station'))
+            session.add_to_print_queue(attendee, printer_id, cherrypy.session.get('reg_station'), checking_in=True)
             session.commit()
             return {'success': True, 'message': message + f" {attendee.full_name} successfully checked in."}
 
     @ajax
     def print_and_check_in_badges(self, session, message='', printer_id='', minor_printer_id='', **params):
-        from uber.site_sections.badge_printing import pre_print_check
         id = params.get('id', None)
 
         pickup_group = session.badge_pickup_group(id)
@@ -866,8 +866,10 @@ class Root:
         cherrypy.session['cart_success_list'] = []
         cherrypy.session['cart_printer_error_list'] = []
 
+        params.pop('checking_in', None)
         for attendee in pickup_group.check_inable_attendees:
-            print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
+            print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, checking_in=True,
+                                                **params)
 
             if not print_id:
                 printer_messages.append(f"There was a problem with printing {attendee.full_name}'s badge: {message}")
@@ -937,10 +939,10 @@ class Root:
         checked_in = {}
 
         for attendee in attendees:
-            _, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
-            if message and not pickup_group_id:
+            print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, checking_in=True)
+            if not print_id and not pickup_group_id:
                 return {'success': False, 'message': message}
-            elif message:
+            elif not print_id:
                 printer_messages.append(f"There was a problem with printing {attendee.full_name}'s "
                                         f"badge: {message}")
             else:
