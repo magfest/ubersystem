@@ -1050,6 +1050,11 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     
     def check_in(self):
         self.checked_in = datetime.now(UTC)
+        pickup_group = self.badge_pickup_group
+        if pickup_group:
+            pickup_group.attendees.remove(self)
+            if not pickup_group.attendees:
+                self.session.delete(pickup_group)
 
         if not self.active_badge:
             new_badge = self.session.get_next_badge_num(self.badge_type_real)
@@ -3264,7 +3269,7 @@ class BadgePickupGroup(MagModel, table=True):
 
     def build_from_account(self, account):
         for attendee in account.attendees:
-            if attendee.has_badge:
+            if attendee.has_badge and not attendee.checked_in:
                 self.attendees.append(attendee)
 
     def finalize_cart(self, session):
@@ -3279,7 +3284,8 @@ class BadgePickupGroup(MagModel, table=True):
             attendee.badge_status = c.COMPLETED_STATUS
             if attendee.paid == c.PENDING:
                 attendee.paid = c.NEED_NOT_PAY
-            attendee.badge_pickup_group_id = None
+            if not c.AT_THE_CON:
+                attendee.badge_pickup_group_id = None
             session.add(attendee)
     
     @property

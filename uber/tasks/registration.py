@@ -807,7 +807,8 @@ def create_badge_pickup_groups():
             for account in session.query(AttendeeAccount).filter(~AttendeeAccount.id.in_(skip_account_ids)):
                 pickup_group = BadgePickupGroup(account_id=account.id)
                 pickup_group.build_from_account(account)
-                session.add(pickup_group)
+                if pickup_group.attendees:
+                    session.add(pickup_group)
             session.commit()
 
 

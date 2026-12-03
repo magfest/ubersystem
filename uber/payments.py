@@ -1985,7 +1985,7 @@ class ReceiptManager:
             badge_pickup_group = getattr(model, 'badge_pickup_group', None)
             if badge_pickup_group:
                 badge_pickup_group.finalize_cart(session)
-                if c.ATTENDEE_ACCOUNTS_ENABLED or getattr(model, 'group', None):
+                if not c.AT_THE_CON and (c.ATTENDEE_ACCOUNTS_ENABLED or getattr(model, 'group', None)):
                     model.badge_pickup_group_id = None
                     session.add(model)
                 session.commit()
