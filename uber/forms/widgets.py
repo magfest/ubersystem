@@ -212,7 +212,7 @@ class DateTimePicker(TextInput):
             start_dt = field.data
         elif 'start_dt' not in kwargs or kwargs['start_dt'] is not None:
             start_dt = kwargs.get('start_dt', c.EPOCH)
-        
+
         if start_dt:
             if isinstance(start_dt, six.string_types):
                 start_dt = c.EVENT_TIMEZONE.localize(dateparser.parse(start_dt))
@@ -222,7 +222,7 @@ class DateTimePicker(TextInput):
             date_info += f"\nminDate: '{kwargs.get('min_date', c.SHIFTS_EPOCH).isoformat()}',"
         if 'max_date' not in kwargs or kwargs['max_date'] is not None:
             date_info += f"\nmaxDate: '{kwargs.get('max_date', c.SHIFTS_ESCHATON).isoformat()}',"
-        
+
         if isinstance(start_dt, six.string_types):
             start_dt = c.EVENT_TIMEZONE.localize(dateparser.parse(start_dt))
         html = f"""
@@ -322,7 +322,7 @@ class UniqueList(TextInput):
                 text_prop = 'label'
             if hasattr(field, 'validate_choice'):
                 enforce = 'true' if field.validate_choice == True else 'false'
-        
+
         return f'''
         <script type="text/javascript">
         $().ready(function () {{
@@ -380,7 +380,7 @@ class Ranking():
     def __init__(self, choices=None, **kwargs):
         self.choices = choices
         super().__init__(**kwargs)
-    
+
     def extra_info_list(self, choice_item, show_staff_rates=False):
         # Rankings can have a few properties that are displayed differently, but all of them are optional
         # They can be: price (sub-header), staff_price (sub-header displayed during staff lottery),
@@ -402,7 +402,7 @@ class Ranking():
         if choice_item.get('footnote'):
             extra_info.append(f"""<div class="form-text">{linebreaksbr(choice_item["footnote"])}</div>""")
         return extra_info
-    
+
     def __call__(self, field, choices=None, show_staff_rates=False, **kwargs):
         # Resolve choices in precedence order: an explicit `choices=` kwarg
         # passed at render time; then whatever bind_field wrote onto the

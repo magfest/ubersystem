@@ -28,7 +28,7 @@ def bool_from_text(value):
     if isinstance(value, six.string_types):
         return value.strip().lower() not in ('f', 'false', 'n', 'no', '0')
     return bool(value)
-                        
+
 
 def valid_cellphone(form, field):
     if field.data and invalid_phone_number(field.data):
@@ -44,7 +44,7 @@ def valid_country(form, field):
 def valid_state(form, field):
     if not hasattr(form, 'country'):
         return
-    
+
     country = form.country.data
     if field.data and country == 'United States' and field.data not in [opt['value'] for opt in c.REGION_OPTS_US]:
         raise ValidationError('Please select a state from the list of states.')
@@ -53,7 +53,7 @@ def valid_state(form, field):
 def valid_province(form, field):
     if not hasattr(form, 'country'):
         return
-    
+
     country = form.country.data
     if field.data and country == 'Canada' and field.data not in [opt['value'] for opt in c.REGION_OPTS_CANADA]:
         raise ValidationError('Please select a province from the list of provinces.')
@@ -175,7 +175,7 @@ class CustomValidation:
             self.validations[field_name][func.__name__] = func
             return func
         return wrapper
-    
+
     def __call__(self, field_name):
         def wrapper(func):
             self.validations[field_name][func.__name__] = func
@@ -213,7 +213,7 @@ class CustomValidation:
 
                 if result and not field.data:
                     raise StopValidation(message)
-                
+
         return validation_func
 
     def set_required_validations(self):
@@ -241,7 +241,7 @@ class CustomValidation:
 
     def set_phone_validators(self, field_name):
         self.validations[field_name]['valid'] = valid_cellphone
-    
+
     def set_address_validators(self):
         self.validations['country']['valid'] = valid_country
         self.validations['region_us']['valid'] = valid_state
@@ -280,7 +280,7 @@ class MagForm(Form):
     @classmethod
     def set_overrides_and_validations(cls):
         form_list = set([form for module, form in MagForm.all_forms()])
-        
+
         def build_parents(form):
             # I am not good at generators
             real_list = []
@@ -437,7 +437,7 @@ class MagForm(Form):
                 return
         else:
             obj_is_new = obj.is_new if obj else True
-            
+
         force_defaults = force_form_defaults and (not obj or obj_is_new) and cherrypy.request.method != 'POST'
         field_prefix = kwargs.get('field_prefix', '')
 
@@ -518,7 +518,7 @@ class MagForm(Form):
     def populate_obj(self, obj, is_admin=False, dry_run=False, session=None):
         """
         Adds alias processing, field locking, and data coercion to populate_obj.
-        
+
         Note that we bypass fields' populate_obj unless an object does not have an attribute
         or when filling in aliased fields.
         """
@@ -585,12 +585,12 @@ class MagForm(Form):
 
             if hasattr(form, field_name + '_label'):
                 field_label = get_override_attr(form, field_name, '_label')
-                
+
                 bound_field.label = Label(bound_field.id, field_label)
 
             if hasattr(form, field_name + '_desc'):
                 bound_field.description = get_override_attr(form, field_name, '_desc')
-            
+
             if field_name in form.field_validation.field_flags:
                 for flag_name, val in form.field_validation.field_flags[field_name].items():
                     setattr(bound_field.flags, flag_name, True)
@@ -649,7 +649,7 @@ class BlankOrIntegerField(IntegerField):
         except ValueError as exc:
             self.data = None
             raise ValueError(self.gettext("Not a valid integer value.")) from exc
-        
+
 
 class SelectBooleanField(SelectField):
     """
@@ -719,7 +719,7 @@ class FileUploadField(Field):
     Supports an unusual workflow where a form can access and handle a file based on a file's parent object instead of the file
     itself. This lets you define uploadable files as properties of the parent object's form, rather than needing to define a
     separate form for each file associated with an object. In these cases, the name of the field is added to the file as a flag.
-    
+
     When using parent-object-based forms, be sure that:
     - The name of the field is distinct from any other file fields associated with the parent object, or there are other flags
       in file_flags that distinguish them.
@@ -758,7 +758,7 @@ class FileUploadField(Field):
         from uber.models import Session
         if not value:
             return
-        
+
         with Session() as session:
             if isinstance(value, File):
                 file_handler = FileService.file_handler(session, value)

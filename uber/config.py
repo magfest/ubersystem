@@ -490,16 +490,16 @@ class Config(_Overridable):
             result = csv.DictReader(open(file_loc))
         except FileNotFoundError:
             return "File not found!"
-        
+
         for row in result:
             c.PROBLEM_NAMES[row['text']] = [row[f"canonical_form_{x}"] for x in range(1, 4)
                                             if row[f"canonical_form_{x}"]]
 
-    
+
     @property
     def CHERRYPY(self):
         return _config['cherrypy']
-    
+
     @property
     def RECEIPT_CATEGORY_OPTS(self):
         opts = []
@@ -516,7 +516,7 @@ class Config(_Overridable):
     def DEALER_REG_SOFT_CLOSED(self):
         return self.AFTER_DEALER_REG_DEADLINE or self.DEALER_APPS >= self.MAX_DEALER_APPS \
             if self.MAX_DEALER_APPS else self.AFTER_DEALER_REG_DEADLINE
-    
+
     @property
     def DEALER_INDEFINITE_TERM(self):
         if c.DEALER_TERM.startswith(("a", "e", "i", "o", "u")):
@@ -536,18 +536,18 @@ class Config(_Overridable):
     def PREREG_TABLE_OPTS(self):
         return [(count, '{}: ${}'.format(desc, self.get_table_price(count)))
                 for count, desc in c.TABLE_OPTS]
-    
+
     @property
     def CHECKLIST_OR_SIGNUPS_OPEN(self):
         return not c.VOLUNTEER_CHECKLIST_OPEN and c.AFTER_SHIFTS_CREATED or c.VOLUNTEER_CHECKLIST_OPEN and c.AFTER_VOLUNTEER_CHECKLIST_OPEN
-    
+
     def drop_shifts_email(self, badge_type):
         return c.STAFF_EMAIL if badge_type in [c.STAFF_BADGE, c.CONTRACTOR_BADGE] else c.VOLUNTEER_EMAIL
 
     @property
     def ART_SHOW_OPEN(self):
         return self.AFTER_ART_SHOW_REG_START and self.BEFORE_ART_SHOW_DEADLINE
-    
+
     @property
     def ART_SHOW_HAS_FEES(self):
         return c.COST_PER_PANEL or c.COST_PER_TABLE or c.BASE_ART_MAILING_FEE
@@ -555,11 +555,11 @@ class Config(_Overridable):
     @property
     def SELF_SERVICE_REFUNDS_OPEN(self):
         return self.REFUND_CUTOFF and self.BEFORE_REFUND_CUTOFF and (self.AFTER_REFUND_START or not self.REFUND_START)
-    
+
     @property
     def DEPT_CHECKLIST_OPEN(self):
         return self.DEPT_CHECKLIST_START and self.AFTER_DEPT_CHECKLIST_START
-    
+
     @property
     def HOTEL_LOTTERY_IN_WINDOW(self):
         return c.AFTER_HOTEL_LOTTERY_FORM_START and c.BEFORE_HOTEL_LOTTERY_FORM_DEADLINE
@@ -629,7 +629,7 @@ class Config(_Overridable):
         badge sales cap. Free codes in PC groups are excluded as they often have far more badges than will ever be claimed.
         """
         return self.get_badge_count_by_type(c.ATTENDEE_BADGE) + self.get_badge_promo_codes()
-    
+
     def get_stock_count(self, item_check, stock_setting):
         """
         Returns <item_check>_COUNT for an _AVAILABLE check. Every prereg page checks stock, so all
@@ -682,7 +682,7 @@ class Config(_Overridable):
                 or_(PromoCode.cost > 0, PromoCode.group_id == None),
                 PromoCode.discount == None, PromoCode.uses_remaining > 0,
                 PromoCode.discount_on.contains(discount_on)).all()
-            
+
             code_count = pc_code_sum[0][0]
         return int(code_count) if code_count else 0
 
@@ -751,7 +751,7 @@ class Config(_Overridable):
     @dynamic
     def GROUP_PRICE(self):
         return self.get_group_price()
-    
+
     @property
     @dynamic
     def ONLINE_PAYMENT_AVAILABLE(self):
@@ -778,7 +778,7 @@ class Config(_Overridable):
             for badge_type, desc in self.AT_THE_DOOR_BADGE_OPTS
             if self.BADGES[badge_type] in c.DAYS_OF_WEEK
         }
-    
+
     @request_cached_property
     @dynamic
     def FORMATTED_ATTENDANCE_TYPES(self):
@@ -794,7 +794,7 @@ class Config(_Overridable):
             'value': c.SINGLE_DAY,
             })
         return attendance_types
-    
+
     @request_cached_property
     @dynamic
     def SOLD_OUT_BADGES_SINGLE(self):
@@ -819,7 +819,7 @@ class Config(_Overridable):
                         'value': badge,
                         'price': price,
                     }
-        
+
     @request_cached_property
     @dynamic
     def FORMATTED_SINGLE_BADGES(self):
@@ -835,7 +835,7 @@ class Config(_Overridable):
             else:
                 badge_types.extend(self.build_presold_one_days())
         return badge_types
-    
+
     def build_presold_one_days(self):
         badge_types = []
         day = max(uber.utils.localized_now(), self.EPOCH)
@@ -930,14 +930,14 @@ class Config(_Overridable):
             getattr(self, level + "_LEVEL"), getattr(self, level + "_AVAILABLE")]
             for level in ['SHIRT', 'SUPPORTER', 'SEASON']
         ])
-    
+
     @property
     def kickin_stock_matrix(self):
         return dict([[
             getattr(self, level + "_LEVEL"), getattr(self, level + "_STOCK")]
             for level in ['SHIRT', 'SUPPORTER', 'SEASON']
         ])
-    
+
     @property
     def EXTRA_ADDON_STATS(self):
         # Plugins can use this to add basic line items for extra add-on purchases to the stats page
@@ -1058,7 +1058,7 @@ class Config(_Overridable):
     @property
     def PREREG_DONATION_TIERS(self):
         return dict(self.PREREG_DONATION_OPTS)
-    
+
     def get_amount_extra_tax(self, amount_extra):
         if c.MERCH_TAX:
             return amount_extra * (c.MERCH_TAX / 10000)
@@ -1132,7 +1132,7 @@ class Config(_Overridable):
 
         query = [(key, val) for (key, val) in query if key not in (remove_keys)]
         return urlencode(query)
-    
+
     def query_str_for_search(self, search_term=''):
         # For use in server-side search pages
         # Preserves most existing search terms while removing the search term that's being changed
@@ -1153,7 +1153,7 @@ class Config(_Overridable):
     @property
     def PAGE(self):
         return cherrypy.request.path_info.split('/')[-1]
-    
+
     @property
     def INDEXABLE_PAGE_PATHS(self):
         """
@@ -1232,7 +1232,7 @@ class Config(_Overridable):
                 return admin_account.attendee.to_dict()
         except Exception:
             return {}
-    
+
     @request_cached_property
     @dynamic
     def CURRENT_KIOSK_OPERATOR(self):
@@ -1243,7 +1243,7 @@ class Config(_Overridable):
                 return attendee.to_dict()
         except Exception:
             return {}
-        
+
     @request_cached_property
     @dynamic
     def CURRENT_ATTENDEE_ACCOUNT(self):
@@ -1251,11 +1251,11 @@ class Config(_Overridable):
         with Session() as session:
             account = session.current_attendee_account()
         return account
-        
+
     @property
     def LOCAL_ACCOUNTS_DISABLED(self):
         return c.OIDC_ENABLED and not c.SSO_EMAIL_DOMAINS
-    
+
     def get_dept_opts(self, admin_access=False, public=False, has_email=False, include_desc=False):
         from uber.models import Session, Department
         with Session() as session:
@@ -1266,14 +1266,14 @@ class Config(_Overridable):
 
             if not query.first():
                 return [(-1, -1, '')] if include_desc else [(-1, -1)]
-            
+
             if has_email:
                 query = query.filter(Department.from_email != '')
             if public:
                 query = query.filter(Department.solicits_volunteers == True)
 
             if admin_access and not self.has_section_or_page_access(full=True):
-                admin_memberships = [str(d.department_id) for d in 
+                admin_memberships = [str(d.department_id) for d in
                                      session.current_admin_account().attendee.dept_memberships_with_inherent_role]
                 query = query.filter(Department.id.in_(admin_memberships))
 
@@ -1409,7 +1409,7 @@ class Config(_Overridable):
     @dynamic
     def ADMIN_WRITE_ACCESS_SET(self):
         return uber.models.AdminAccount.get_access_set()
-    
+
     @request_cached_property
     @dynamic
     def ADMIN_FULL_ACCESS_SET(self):
@@ -1507,7 +1507,7 @@ class Config(_Overridable):
                             'is_download': getattr(method, 'site_map_download', False)
                         })
         return public_site_sections, public_pages, pages
-    
+
     def get_signature_by_sender(self, sender):
         from uber.custom_tags import email_only
 
@@ -1516,7 +1516,7 @@ class Config(_Overridable):
         if signature_key:
             return self.EMAIL_SIGNATURES.get(signature_key, '')
         return ""
-    
+
     @property
     def RELATED_EMAILS(self):
         # A list of department emails and their other related configured email addresses
@@ -1535,7 +1535,7 @@ class Config(_Overridable):
 
         # Run email_only on all the keys and values of email_dict and then return it
         return dict(map(lambda x: (email_only(x), list(map(email_only, email_dict[x]))), email_dict))
-    
+
     @request_cached_property
     def DEPTS_BY_SENDER(self):
         # Helps pages display which department is associated with a particular email or fixture
@@ -1578,7 +1578,7 @@ class Config(_Overridable):
     @dynamic
     def INDIE_ARCADE_SUBMISSIONS_OPEN(self):
         return self.INDIE_ARCADE_START and self.BEFORE_INDIE_ARCADE_DEADLINE and self.AFTER_INDIE_ARCADE_START
-    
+
     @property
     @dynamic
     def INDIE_RETRO_SUBMISSIONS_OPEN(self):
@@ -1601,7 +1601,7 @@ class Config(_Overridable):
         if self.INDIE_RETRO_START and self.AFTER_INDIE_RETRO_START:
             return
         return True
-    
+
     @property
     @dynamic
     def ALL_SHOWCASES_CLOSED(self):
@@ -1629,14 +1629,14 @@ class Config(_Overridable):
                 for a in session.query(AdminAccount).options(joinedload(AdminAccount.attendee))
                 if 'panels_admin' in a.read_or_write_access_set
             ], key=lambda tup: tup[1], reverse=False)
-        
+
     @request_cached_property
     @dynamic
     def get_panels_id(self):
         from uber.models import Session, Department
 
         with Session() as session:
-            panels_dept = session.query(Department).filter(Department.manages_panels == True, 
+            panels_dept = session.query(Department).filter(Department.manages_panels == True,
                                                            Department.name == "Panels").first()
             if panels_dept:
                 return panels_dept.id
@@ -1657,14 +1657,14 @@ class Config(_Overridable):
 
             for location in event_locations:
                 opt_list.append((location.id, location.schedule_name))
-        
+
         return opt_list
-    
+
     @request_cached_property
     @dynamic
     def SCHEDULE_LOCATIONS(self):
         return {key: name for key, name in self.SCHEDULE_LOCATION_OPTS}
-    
+
     @request_cached_property
     @dynamic
     def ROOM_TRIE(self):
@@ -1695,9 +1695,9 @@ class Config(_Overridable):
 
             for dept in event_depts:
                 opt_list.append((dept.id, dept.name))
-        
+
         return opt_list
-    
+
     @request_cached_property
     @dynamic
     def EVENT_DEPTS(self):
@@ -1717,7 +1717,7 @@ class Config(_Overridable):
                 opt_list.append((panels.id, panels.name, panels.panels_desc))
             else:
                 opt_list.append((str(c.PANELS), "Panels", ''))
-            
+
             if not panel_depts.count():
                 return opt_list
 
@@ -1726,7 +1726,7 @@ class Config(_Overridable):
                     opt_list.append((dept.id, dept.name, dept.panels_desc))
 
         return opt_list
-    
+
     @request_cached_property
     @dynamic
     def PANELS_DEPT_OPTS(self):
@@ -1736,7 +1736,7 @@ class Config(_Overridable):
     @dynamic
     def PANELS_DEPTS(self):
         return {key: name for key, name, _ in self.PANELS_DEPT_OPTS_WITH_DESC}
-    
+
     @request_cached_property
     @dynamic
     def EMAILLESS_PANEL_DEPTS(self):
@@ -1903,8 +1903,8 @@ def normalize_name(name):
 
 def load_section_from_environment(path, section):
     """
-    Looks for configuration in environment variables. 
-    
+    Looks for configuration in environment variables.
+
     Args:
         path (str): The prefix of the current config section. For example,
             uber.ini:
@@ -1990,7 +1990,7 @@ def create_hour_opts(start_hour, end_hour, step, prefix=''):
             return opt_list
 
 
-    
+
 
 c = Config()
 _config = parse_config("uber", pathlib.Path("/app/uber"))  # outside this module, we use the above c global instead of using this directly
