@@ -473,6 +473,30 @@ def test_stored_rows_are_capped_and_reread_from_disk(session, no_cherrypy_sessio
     assert [row['index'] for row in full] == [0, 1, 2, 3]
 
 
+def test_matching_a_file_does_not_query_per_row(session, no_cherrypy_session):
+    import sqlalchemy as sa
+
+    hotel = make_hotel(session)
+    _booking(session, email='row0@example.com', hotel=hotel)
+
+    def queries_for(count):
+        raw = _room_list_csv([{'email': f'row{i}@example.com'} for i in range(count)])
+        seen = []
+
+        def record(*args):
+            seen.append(args[2])
+        sa.event.listen(session.get_bind(), 'before_cursor_execute', record)
+        try:
+            rows, _error = mapping.build_rows(
+                session, raw, 'list.csv', mapping.builtin_template(), hotel_id=str(hotel.id))
+        finally:
+            sa.event.remove(session.get_bind(), 'before_cursor_execute', record)
+        assert [r['status'] for r in rows] == ['matched'] + ['unmatched'] * (count - 1)
+        return len(seen)
+
+    assert queries_for(40) == queries_for(2)
+
+
 def test_header_map_round_trips(session):
     from uber.models.hotel import ImportMappingTemplate
 
