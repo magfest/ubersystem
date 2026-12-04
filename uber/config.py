@@ -247,6 +247,11 @@ def really_past_mivs_deadline(deadline):
     return uber.utils.localized_now() > (deadline + timedelta(minutes=c.MIVS_SUBMISSION_GRACE_PERIOD))
 
 
+def _merch_open_time(opens):
+    """Return a merch opening time as attendee copy, e.g. "7:00 PM EST"."""
+    return f"{opens:%I:%M %p %Z}".lstrip('0')
+
+
 class _Overridable:
     "Base class we extend below to allow plugins to add/override config options."
     @classmethod
@@ -678,18 +683,11 @@ class Config(_Overridable):
     def get_comped_promo_codes(self, discount_on, session=None):
         from uber.models import Session, PromoCode
 
-        def count_codes(s):
-            pc_code_sum = s.query(func.sum(PromoCode.uses_remaining)).filter(
+        with contextlib.nullcontext(session) if session is not None else Session() as s:
+            code_count = s.query(func.sum(PromoCode.uses_remaining)).filter(
                 or_(PromoCode.cost > 0, PromoCode.group_id == None),
                 PromoCode.discount == None, PromoCode.uses_remaining > 0,
-                PromoCode.discount_on.contains(discount_on)).all()
-            return pc_code_sum[0][0]
-
-        if session is not None:
-            code_count = count_codes(session)
-        else:
-            with Session() as new_session:
-                code_count = count_codes(new_session)
+                PromoCode.discount_on.contains(discount_on)).scalar()
         return int(code_count) if code_count else 0
 
     @request_cached_property
@@ -936,7 +934,7 @@ class Config(_Overridable):
                 label_dict[badge_type] = c.BADGES[badge_type]
         return label_dict
 
-    @property
+    @request_cached_property
     def kickin_availability_matrix(self):
         return {getattr(self, level + "_LEVEL"): getattr(self, level + "_AVAILABLE")
                 for level in self.KICKIN_LEVELS}
@@ -1068,8 +1066,8 @@ class Config(_Overridable):
 
     @property
     def AVAILABLE_MERCH_TIERS(self):
-        return sorted([price for price, name in self.DONATION_TIERS.items()
-                       if price not in self.SOLD_OUT_MERCH_TIERS and price not in self.NOT_YET_OPEN_MERCH_TIERS])
+        unavailable = set(self.SOLD_OUT_MERCH_TIERS) | set(self.NOT_YET_OPEN_MERCH_TIERS)
+        return sorted([price for price in self.DONATION_TIERS if price not in unavailable])
 
     @property
     def MERCH_TIER_OPENS(self):
@@ -1089,7 +1087,7 @@ class Config(_Overridable):
 
     def merch_opens_phrase(self, opens):
         """Return an opening datetime as attendee copy, e.g. "12:00 PM EDT on October 20"."""
-        return f"{opens:%I:%M %p %Z}".lstrip('0') + f" on {opens:%B} {opens.day}"
+        return f"{_merch_open_time(opens)} on {opens:%B} {opens.day}"
 
     def merch_pending_opts(self, values=None):
         """Return card_select pending_opts for every tier not yet open, limited to `values` when given."""
@@ -1102,7 +1100,7 @@ class Config(_Overridable):
                 continue
             pending[price] = {
                 'opens': opens,
-                'label': f"Opens {opens:%b} {opens.day}, " + f"{opens:%I:%M %p %Z}".lstrip('0'),
+                'label': f"Opens {opens:%b} {opens.day}, {_merch_open_time(opens)}",
                 'phrase': self.merch_opens_phrase(opens),
             }
         return pending
@@ -1410,18 +1408,13 @@ class Config(_Overridable):
     def get_kickin_count(self, kickin_level, session=None, exclude_ids=()):
         from uber.models import Session, Attendee
 
-        def count_kickins(s):
+        with contextlib.nullcontext(session) if session is not None else Session() as s:
             query = s.query(Attendee).filter_by(amount_extra=kickin_level).filter(
                 ~Attendee.badge_status.in_([c.INVALID_GROUP_STATUS, c.INVALID_STATUS,
                                             c.IMPORTED_STATUS, c.REFUNDED_STATUS]))
             if exclude_ids:
                 query = query.filter(~Attendee.id.in_(exclude_ids))
             return query.count()
-
-        if session is not None:
-            return count_kickins(session)
-        with Session() as new_session:
-            return count_kickins(new_session)
 
     def get_shirt_count(self, shirt_enum_key):
         from uber.models import Session, Attendee

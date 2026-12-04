@@ -92,9 +92,11 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
 {% macro merch_opens(group) %}The {{ group.names|readable_join }} {{ "opens" if group.names|length == 1 else "open" }} at {{ group.phrase }}{% endmacro %}
 {% if c.ADDONS_ENABLED %}
     {{ badge_extras.amount_extra(id=id_upgrade_prepend ~ "amount_extra", **{'x-model': "amount_extra"}) }}
+    {% set merch_opts = attendee.available_amount_extra_opts %}
+    {% set merch_other_values = merch_opts|map(attribute='value')|reject('equalto', attendee.amount_extra)|list %}
     {% if not receipt or upgrade_modal %}
         {% set merch_read_only = locked_fields|default(None, true) and 'amount_extra' in locked_fields and not upgrade_modal %}
-        {% set merch_pending_opts = {} if merch_read_only else c.merch_pending_opts(values=attendee.available_amount_extra_opts|map(attribute='value')|reject('equalto', attendee.amount_extra)|list) %}
+        {% set merch_pending_opts = {} if merch_read_only else c.merch_pending_opts(values=merch_other_values) %}
         {% set merch_groups = c.merch_pending_groups(merch_pending_opts) %}
         {% block merch_release_note scoped %}
         {% if merch_pending_opts %}
@@ -117,7 +119,7 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
         {% endif %}
         {% endblock %}
         {{ form_macros.card_select(badge_extras.amount_extra,
-            attendee.available_amount_extra_opts, disabled_opts=c.SOLD_OUT_MERCH_TIERS,
+            merch_opts, disabled_opts=c.SOLD_OUT_MERCH_TIERS,
             pending_opts=merch_pending_opts,
             target_field_id=id_upgrade_prepend ~ "amount_extra") }}
         {% if not upgrade_modal %}
@@ -126,7 +128,7 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
     {% else %}
         {% set merch_upgrade_tiers = c.AVAILABLE_MERCH_TIERS + c.NOT_YET_OPEN_MERCH_TIERS %}
         {% set can_upgrade_merch = merch_upgrade_tiers and attendee.amount_extra < merch_upgrade_tiers|max and c.ONLINE_PAYMENT_AVAILABLE %}
-        {% set merch_pending_opts = c.merch_pending_opts(values=attendee.available_amount_extra_opts|map(attribute='value')|reject('equalto', attendee.amount_extra)|list) if can_upgrade_merch else {} %}
+        {% set merch_pending_opts = c.merch_pending_opts(values=merch_other_values) if can_upgrade_merch else {} %}
         {% set merch_groups = c.merch_pending_groups(merch_pending_opts) %}
         <div class="col-sm">
             <div class="form-text">{{ badge_extras.amount_extra.label.text }}</div>

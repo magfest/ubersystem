@@ -473,11 +473,9 @@ class Root:
         email_filter = [Attendee.can_spam == True] if 'only_can_spam' in params else []  # noqa: E712
         if amount_extra in c.STANDALONE_DONATION_TIERS:
             attendee_filter = Attendee.amount_extra == amount_extra
-        elif c.STANDALONE_DONATION_TIERS:
+        else:
             attendee_filter = and_(Attendee.amount_extra >= amount_extra,
                                    Attendee.amount_extra.notin_(sorted(c.STANDALONE_DONATION_TIERS)))
-        else:
-            attendee_filter = Attendee.amount_extra >= amount_extra
         if 'include_staff' in params:
             attendee_filter = or_(attendee_filter, Attendee.badge_type == c.STAFF_BADGE)
 

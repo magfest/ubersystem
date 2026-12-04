@@ -100,22 +100,22 @@ def _cart_edit_hint(attendee):
 def _merch_change_error(session, form, attendee, check_stock=True):
     """Return why this non-admin submit may not set the attendee's amount_extra, or '' when it may.
 
-    Call it before populating the attendee. It runs the BadgeExtras validators that purchase_upgrades runs and
-    reports only their amount_extra errors; the page validates the other fields before submit. Carts pass
-    check_stock=False and count stock once for every badge in the cart.
+    Call it before populating the attendee. It runs the BadgeExtras amount_extra validators that purchase_upgrades
+    runs; the page validates the other fields before submit. Carts pass check_stock=False and count stock once for
+    every badge in the cart.
     """
     price = form.amount_extra.data
     if not attendee.is_new and price == attendee.amount_extra:
         return ''
 
-    # validate_model adds new objects to the session. Remove them so a refused change is never saved; the handler
-    # adds the attendee itself when the save goes ahead.
-    already_pending = set(session.new)
-    errors = validate_model(session, {'badge_extras': form}, attendee, create_preview_model=False) or {}
-    for obj in set(session.new) - already_pending:
-        session.expunge(obj)
+    # Not validate_model: its model checks open a second Session() for promo codes, and only these errors are read.
+    form.is_admin = False
+    form.model = attendee
+    checks = (form.field_validation.get_validations_by_field('amount_extra')
+              + form.new_or_changed.get_validations_by_field('amount_extra'))
+    form.amount_extra.validate(form, extra_validators=checks)
 
-    message = ' '.join(errors.get(form._prefix + 'amount_extra', []))
+    message = ' '.join(map(str, form.amount_extra.errors))
     if message or not check_stock:
         return message
     return _merch_stock_error(session, [(attendee, price)])
@@ -1528,14 +1528,11 @@ class Root:
                     pc_group = session.create_promo_code_group(attendee, attendee.name, int(attendee.badges) - 1)
                     session.add(pc_group)
 
-        merch_purchases = []
-        for cart_attendee in cart.attendees:
-            merch_purchases.append((cart_attendee, cart_attendee.amount_extra))
-
+        merch_purchases = [(cart_attendee, cart_attendee.amount_extra) for cart_attendee in cart.attendees]
         stock_error = _merch_stock_error(session, merch_purchases, name_badge=True)
         if stock_error:
-            # Drops every row added above. The cart stays in PreregCart.unpaid_preregs, and the payment intent is
-            # never confirmed because the page gets an error instead of it.
+            # Drops every row added above. The cart stays in PreregCart.unpaid_preregs. The page receives this error
+            # instead of the payment intent, so no payment is confirmed.
             session.rollback()
             return {'error': stock_error}
 

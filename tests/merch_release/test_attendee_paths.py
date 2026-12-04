@@ -12,7 +12,7 @@ import pytest
 from uber.config import c
 from uber.errors import HTTPRedirect
 from uber.models import Attendee, Group, ReceiptItem
-from uber.payments import PreregCart, ReceiptManager
+from uber.payments import PreregCart
 from uber.site_sections import preregistration
 
 from tests.hotel.factories import make_attendee, make_attendee_account
@@ -51,10 +51,7 @@ def _person(**extra):
 
 
 def _with_receipt(session, attendee):
-    receipt, items = ReceiptManager.create_new_receipt(attendee, who='non-admin', create_model=True)
-    session.add(receipt)
-    session.add_all(items)
-    session.flush()
+    receipt = session.get_receipt_by_model(attendee, who='non-admin', create_if_none='DEFAULT')
     session.refresh(attendee)
     return receipt
 
