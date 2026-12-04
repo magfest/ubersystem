@@ -190,7 +190,8 @@ def test_no_upgrade_button_for_timed_tier_without_card(monkeypatch, session, unl
 def test_note_for_one_pack(session, bonus_pending):
     html = _render(make_attendee(session, amount_extra=35), upgrade_modal=True)
     assert _lines(_note(html)) == [
-        f'The Bonus Pack opens at {c.merch_opens_phrase(c.BONUS_START)}. Reload this page then to buy it.']
+        f'The Bonus Pack opens at {c.merch_opens_phrase(c.BONUS_START)}. '
+        'Reload this page after it opens to buy it. Reloading earlier will not unlock it.']
 
 
 def test_note_for_two_packs_at_one_time(monkeypatch, session, bonus_pending):
@@ -198,14 +199,14 @@ def test_note_for_two_packs_at_one_time(monkeypatch, session, bonus_pending):
     html = _render(make_attendee(session, amount_extra=35), upgrade_modal=True)
     assert _lines(_note(html)) == [
         f'The Supporter Pack and Bonus Pack open at {c.merch_opens_phrase(c.BONUS_START)}. '
-        'Reload this page then to buy them.']
+        'Reload this page after they open to buy them. Reloading earlier will not unlock them.']
 
 
 def test_note_for_four_packs_at_one_time(session, four_packs_at_noon):
     html = _render(make_attendee(session, amount_extra=0), upgrade_modal=True)
     assert _lines(_note(html)) == [
         f'The T-Shirt, Supporter Pack, Bonus Pack, and Season Pass open at {c.merch_opens_phrase(c.BONUS_START)}. '
-        'Reload this page then to buy them.']
+        'Reload this page after they open to buy them. Reloading earlier will not unlock them.']
 
 
 def test_note_for_packs_at_different_times(session, shirt_a_day_later):
@@ -213,7 +214,7 @@ def test_note_for_packs_at_different_times(session, shirt_a_day_later):
     assert _lines(_note(html)) == [
         f'The Bonus Pack opens at {c.merch_opens_phrase(c.BONUS_START)}.',
         f'The T-Shirt opens at {c.merch_opens_phrase(shirt_a_day_later)}.',
-        'Reload this page at those times to buy them.']
+        'Reload this page after each opening time to buy them. Reloading earlier will not unlock them.']
 
 
 def test_summary_groups_openings(session, shirt_a_day_later):

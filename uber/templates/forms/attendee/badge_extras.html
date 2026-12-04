@@ -98,7 +98,9 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
         {% set merch_groups = c.merch_pending_groups(merch_pending_opts) %}
         {% block merch_release_note scoped %}
         {% if merch_pending_opts %}
-        {% set merch_reload %}Reload this page {{ "then" if merch_groups|length == 1 else "at those times" }} to buy {{ "it" if merch_pending_opts|length == 1 else "them" }}.{% endset %}
+        {% set merch_it = "it" if merch_pending_opts|length == 1 else "them" %}
+        {% set merch_after = "each opening time" if merch_groups|length > 1 else "it opens" if merch_pending_opts|length == 1 else "they open" %}
+        {% set merch_reload %}Reload this page after {{ merch_after }} to buy {{ merch_it }}. Reloading earlier will not unlock {{ merch_it }}.{% endset %}
         <div class="alert alert-info mb-0">
             {% for group in merch_groups %}
             <div>{{ merch_opens(group) }}.{% if merch_groups|length == 1 %} {{ merch_reload }}{% endif %}</div>
