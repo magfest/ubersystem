@@ -10,6 +10,8 @@
     <div x-show="amount_extra == {{ price }}">This replaces your {{ current_name }}. You will no longer receive the {{ current_name }} items.</div>
     {% endif %}
     {% endfor %}
+    {# Event plugins add lines here for their own add-ons. #}
+    {% block add_on_notes %}{% endblock %}
     <div>Merch upgrades are final. Downgrades are not available.</div>
 </div>
 {% endif %}
