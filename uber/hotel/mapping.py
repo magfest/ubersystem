@@ -17,7 +17,7 @@ import os
 import re
 from datetime import datetime
 
-from sqlalchemy import and_, or_
+from sqlalchemy import or_
 
 from uber.config import c
 from uber.hotel.service import hotel_sourced_changes, queue_confirmation_updated_email
@@ -346,6 +346,131 @@ def apply_maps(row, template):
     return mapped
 
 
+class BookingIndex:
+    """Every booking a file's rows could match, loaded once so matching a
+    row costs no queries."""
+
+    def __init__(self, session, hotel_id=None):
+        from uber.models import Attendee, LotteryApplication
+        from uber.models.hotel import HotelRoomInventory, RoomAssignment, room_assignment_occupant
+
+        def _scoped(query):
+            if hotel_id:
+                query = query.join(
+                    HotelRoomInventory,
+                    HotelRoomInventory.id == RoomAssignment.inventory_id).filter(
+                    HotelRoomInventory.hotel_id == hotel_id)
+            return query
+
+        self.check_in = {}
+        self.by_confirmation = {}
+        inventory_ids = {}
+        for ra_id, confirmation, check_in, inventory_id in _scoped(session.query(
+                RoomAssignment.id, RoomAssignment.hotel_confirmation_number,
+                RoomAssignment.assigned_check_in_date, RoomAssignment.inventory_id)):
+            ra_id = str(ra_id)
+            self.check_in[ra_id] = check_in.isoformat() if check_in else ''
+            inventory_ids[ra_id] = inventory_id
+            if confirmation:
+                self.by_confirmation.setdefault(confirmation, []).append(ra_id)
+
+        wanted = {i for i in inventory_ids.values() if i}
+        names = {inv.id: (inv.display_name or '').lower()
+                 for inv in (session.query(HotelRoomInventory).filter(
+                     HotelRoomInventory.id.in_(wanted)) if wanted else [])}
+        self.room_type = {ra_id: names.get(inv_id, '')
+                          for ra_id, inv_id in inventory_ids.items()}
+
+        self.by_our_number = {}
+        for ra_id, number in _scoped(session.query(
+                RoomAssignment.id, LotteryApplication.confirmation_num).join(
+                LotteryApplication,
+                LotteryApplication.id == RoomAssignment.lottery_application_id)):
+            if number:
+                self.by_our_number.setdefault(str(number), []).append(str(ra_id))
+
+        guest = (Attendee.email, Attendee.first_name, Attendee.last_name,
+                 Attendee.hotel_first_name, Attendee.hotel_last_name)
+        leaders = session.query(RoomAssignment.id, *guest).join(
+            Attendee, Attendee.id == RoomAssignment.attendee_id)
+        roommates = session.query(RoomAssignment.id, *guest).join(
+            room_assignment_occupant,
+            room_assignment_occupant.c.room_assignment_id == RoomAssignment.id).join(
+            Attendee, Attendee.id == room_assignment_occupant.c.attendee_id).filter(
+            Attendee.id != RoomAssignment.attendee_id)
+
+        # (by email, by name) for the room's leader, then for its roommates.
+        self.people = []
+        for query in (leaders, roommates):
+            by_email, by_name = {}, {}
+            for ra_id, email, first, last, hotel_first, hotel_last in _scoped(
+                    query.filter(RoomAssignment.is_live)):
+                ra_id = str(ra_id)
+                if email:
+                    _add(by_email, email.casefold(), ra_id)
+                for name in {(first, last), (hotel_first, hotel_last)}:
+                    _add(by_name, tuple((part or '').casefold() for part in name), ra_id)
+            self.people.append((by_email, by_name))
+
+    def match(self, mapped):
+        """(assignment ids, status, via) for one mapped row; see
+        match_row_detail."""
+        our_number = mapped.get('match.confirmation_num', '').strip()
+        if our_number and our_number in self.by_our_number:
+            return list(self.by_our_number[our_number]), 'matched', ''
+
+        confirmation = mapped.get('assignment.hotel_confirmation_number', '').strip()
+        exact = self.by_confirmation.get(confirmation, []) if confirmation else []
+        if exact:
+            return list(exact), 'matched' if len(exact) == 1 else 'ambiguous', ''
+
+        email = (mapped.get('attendee.email') or mapped.get('match.email') or '').strip()
+        first = (mapped.get('attendee.hotel_first_name')
+                 or mapped.get('match.first_name') or '').strip()
+        last = (mapped.get('attendee.hotel_last_name')
+                or mapped.get('match.last_name') or '').strip()
+
+        candidates, via = [], ''
+        for roommates, (by_email, by_name) in enumerate(self.people):
+            if email:
+                candidates = by_email.get(email.casefold(), [])
+            if not candidates and first and last:
+                candidates = by_name.get((first.casefold(), last.casefold()), [])
+                # Hotels often append a middle name or initial to the first name.
+                if not candidates and ' ' in first:
+                    candidates = by_name.get(
+                        (first.split()[0].casefold(), last.casefold()), [])
+            if candidates:
+                via = 'roommate' if roommates else ''
+                break
+
+        if not candidates:
+            return [], 'unmatched', ''
+
+        candidates = self._narrow(list(candidates), mapped)
+        return candidates, 'matched' if len(candidates) == 1 else 'ambiguous', via
+
+    def _narrow(self, candidates, mapped):
+        """Apply the weaker signals only while they leave something behind."""
+        room_type = (mapped.get('match.room_type') or '').strip().lower()
+        if room_type and len(candidates) > 1:
+            candidates = [i for i in candidates
+                          if room_type in self.room_type.get(i, '')] or candidates
+
+        check_in = (mapped.get('assignment.assigned_check_in_date') or '').strip()
+        if check_in and len(candidates) > 1:
+            candidates = [i for i in candidates
+                          if self.check_in.get(i) == check_in] or candidates
+
+        return candidates
+
+
+def _add(index, key, ra_id):
+    found = index.setdefault(key, [])
+    if ra_id not in found:
+        found.append(ra_id)
+
+
 def match_row(session, mapped, hotel_id=None):
     """(assignments, status) for one mapped row; see match_row_detail."""
     return match_row_detail(session, mapped, hotel_id=hotel_id)[:2]
@@ -362,80 +487,16 @@ def match_row_detail(session, mapped, hotel_id=None):
     date when the row carries them. The room's leader is tried before its
     roommates; via is 'roommate' when only a roommate fit, so callers know
     the row's guest details are not the leader's.
+
+    Loads a BookingIndex per call; anything matching a whole file should
+    build one and use BookingIndex.match.
     """
-    from uber.models import Attendee, LotteryApplication
-    from uber.models.hotel import HotelRoomInventory, RoomAssignment, room_assignment_occupant
+    from uber.models.hotel import RoomAssignment
 
-    def _scoped(query):
-        if hotel_id:
-            query = query.join(
-                HotelRoomInventory,
-                HotelRoomInventory.id == RoomAssignment.inventory_id).filter(
-                HotelRoomInventory.hotel_id == hotel_id)
-        return query
-
-    def _people(roommates):
-        query = session.query(RoomAssignment)
-        if roommates:
-            return query.join(
-                room_assignment_occupant,
-                room_assignment_occupant.c.room_assignment_id == RoomAssignment.id).join(
-                Attendee, Attendee.id == room_assignment_occupant.c.attendee_id).filter(
-                Attendee.id != RoomAssignment.attendee_id)
-        return query.join(Attendee, Attendee.id == RoomAssignment.attendee_id)
-
-    def _by_name(first, last, roommates):
-        return _scoped(_people(roommates).filter(RoomAssignment.is_live, or_(
-            and_(Attendee.first_name.ilike(first),
-                 Attendee.last_name.ilike(last)),
-            and_(Attendee.hotel_first_name.ilike(first),
-                 Attendee.hotel_last_name.ilike(last))))).all()
-
-    our_number = mapped.get('match.confirmation_num', '').strip()
-    if our_number:
-        booked = _scoped(session.query(RoomAssignment).join(
-            LotteryApplication,
-            LotteryApplication.id == RoomAssignment.lottery_application_id).filter(
-            LotteryApplication.confirmation_num == our_number)).all()
-        if booked:
-            return booked, 'matched', ''
-
-    confirmation = mapped.get('assignment.hotel_confirmation_number', '').strip()
-    if confirmation:
-        exact = _scoped(session.query(RoomAssignment).filter(
-            RoomAssignment.hotel_confirmation_number == confirmation)).all()
-        if len(exact) == 1:
-            return exact, 'matched', ''
-        if len(exact) > 1:
-            return exact, 'ambiguous', ''
-
-    email = (mapped.get('attendee.email') or mapped.get('match.email') or '').strip()
-    first = (mapped.get('attendee.hotel_first_name')
-             or mapped.get('match.first_name') or '').strip()
-    last = (mapped.get('attendee.hotel_last_name')
-            or mapped.get('match.last_name') or '').strip()
-
-    candidates, via = [], ''
-    for roommates in (False, True):
-        if email:
-            candidates = _scoped(_people(roommates).filter(
-                RoomAssignment.is_live, Attendee.email.ilike(email))).all()
-        if not candidates and first and last:
-            candidates = _by_name(first, last, roommates)
-            # Hotels often append a middle name or initial to the first name.
-            if not candidates and ' ' in first:
-                candidates = _by_name(first.split()[0], last, roommates)
-        if candidates:
-            via = 'roommate' if roommates else ''
-            break
-
-    if not candidates:
-        return [], 'unmatched', ''
-
-    candidates = _narrow(candidates, mapped)
-    if len(candidates) == 1:
-        return candidates, 'matched', via
-    return candidates, 'ambiguous', via
+    ids, status, via = BookingIndex(session, hotel_id=hotel_id).match(mapped)
+    by_id = {str(ra.id): ra for ra in session.query(RoomAssignment).filter(
+        RoomAssignment.id.in_(ids))} if ids else {}
+    return [by_id[i] for i in ids if i in by_id], status, via
 
 
 def search_bookings(session, text, hotel_id=None, limit=20):
@@ -536,27 +597,6 @@ def _names_a_roommate(ra, mapped):
     if ra.attendee and fits(ra.attendee):
         return False
     return any(fits(a) for a in ra.occupants if a.id != ra.attendee_id)
-
-
-def _narrow(candidates, mapped):
-    """Apply the weaker signals only while they leave something behind."""
-    room_type = (mapped.get('match.room_type') or '').strip().lower()
-    if room_type and len(candidates) > 1:
-        narrowed = [ra for ra in candidates
-                    if ra.inventory and room_type in (
-                        (ra.inventory.display_name or '').lower())]
-        if narrowed:
-            candidates = narrowed
-
-    check_in = (mapped.get('assignment.assigned_check_in_date') or '').strip()
-    if check_in and len(candidates) > 1:
-        narrowed = [ra for ra in candidates
-                    if ra.assigned_check_in_date
-                    and ra.assigned_check_in_date.isoformat() == check_in]
-        if narrowed:
-            candidates = narrowed
-
-    return candidates
 
 
 def _current_value(ra, key):
@@ -668,17 +708,18 @@ def build_rows(session, raw, filename, template, hotel_id=None):
     if error:
         return [], error
 
+    bookings = BookingIndex(session, hotel_id=hotel_id)
     rows = []
     for index, source in enumerate(source_rows):
         mapped = apply_maps(source, template)
-        assignments, status, via = match_row_detail(session, mapped, hotel_id=hotel_id)
+        assignment_ids, status, via = bookings.match(mapped)
         rows.append({
             'index': index,
             'source': source,
             'mapped': mapped,
             'status': status,
             'via': via,
-            'assignment_ids': [str(ra.id) for ra in assignments],
+            'assignment_ids': assignment_ids,
         })
     return rows, None
 

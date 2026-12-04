@@ -191,10 +191,9 @@ def _read_with_template(session, record, raw, filename, template, hotel):
                 'record': record}
 
     counts = {'matched': 0, 'ambiguous': 0, 'unmatched': 0}
-    hotel_id = str(hotel.id) if hotel else None
+    bookings = mapping.BookingIndex(session, hotel_id=str(hotel.id) if hotel else None)
     for source in source_rows:
-        mapped = mapping.apply_maps(source, template)
-        _assignments, status, _via = mapping.match_row_detail(session, mapped, hotel_id=hotel_id)
+        _ids, status, _via = bookings.match(mapping.apply_maps(source, template))
         counts[status] += 1
 
     record.matched_count = counts['matched']
