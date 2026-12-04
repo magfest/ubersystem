@@ -118,21 +118,9 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
             attendee.available_amount_extra_opts, disabled_opts=c.SOLD_OUT_MERCH_TIERS,
             pending_opts=merch_pending_opts,
             target_field_id=id_upgrade_prepend ~ "amount_extra") }}
-        {% block merch_upgrade_notes scoped %}
-        {% if not attendee.is_new and not attendee.is_unpaid and attendee.amount_extra %}
-        {% set current_name = c.DONATION_TIERS.get(attendee.amount_extra, "current merch") %}
-        <div class="form-text">
-            {% for price, name in c.DONATION_TIERS.items() if price > attendee.amount_extra %}
-            {% if price in c.STANDALONE_DONATION_TIERS %}
-            <div x-show="amount_extra == {{ price }}">The {{ name }} replaces your {{ current_name }}. You'll pay only the difference.</div>
-            {% elif attendee.amount_extra in c.STANDALONE_DONATION_TIERS %}
-            <div x-show="amount_extra == {{ price }}">This replaces your {{ current_name }}. You will no longer receive the {{ current_name }} items.</div>
-            {% endif %}
-            {% endfor %}
-            <div>Merch upgrades are final. Downgrades are not available.</div>
-        </div>
+        {% if not upgrade_modal %}
+        {% include "forms/attendee/merch_upgrade_notes.html" %}
         {% endif %}
-        {% endblock %}
     {% else %}
         {% set merch_upgrade_tiers = c.AVAILABLE_MERCH_TIERS + c.NOT_YET_OPEN_MERCH_TIERS %}
         {% set can_upgrade_merch = merch_upgrade_tiers and attendee.amount_extra < merch_upgrade_tiers|max and c.ONLINE_PAYMENT_AVAILABLE %}
@@ -211,4 +199,8 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
 {% endif %}
 {% endblock %}
 
+{# Last inside the Alpine scope, which ends with this div, so the notes sit above the upgrade window's total. #}
+{% if upgrade_modal %}
+{% include "forms/attendee/merch_upgrade_notes.html" %}
+{% endif %}
 </div>

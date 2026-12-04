@@ -1,5 +1,6 @@
 import re
 from datetime import timedelta
+from html.parser import HTMLParser
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,36 @@ def _render(attendee, upgrade_modal, receipt=True, **context):
     return template.render(c=c, attendee=attendee, forms=forms, upgrade_modal=upgrade_modal, read_only=False,
                            receipt=SimpleNamespace(id='receipt', current_amount_owed=0) if receipt else None,
                            **context)
+
+
+def _render_window(attendee):
+    """Render the upgrade window; csrf_token and stripe_form need a live request, so they are stubbed."""
+    forms = load_forms({}, attendee, ['BadgeExtras'])
+    template = JinjaEnv.env().get_template('uber/templates/preregistration/upgrade_modal.html')
+    return template.render(c=c, attendee=attendee, forms=forms, read_only=False,
+                           receipt=SimpleNamespace(id='receipt', current_amount_owed=0),
+                           csrf_token=lambda: '', stripe_form=lambda *args, **kwargs: '')
+
+
+class _AlpineScope(HTMLParser):
+    """Record whether the element with x-show `target` has an ancestor whose x-data defines amount_extra."""
+
+    VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr'}
+
+    def __init__(self, target):
+        super().__init__()
+        self.target, self.stack, self.found = target, [], None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if attrs.get('x-show') == self.target and self.found is None:
+            self.found = any(self.stack)
+        if tag not in self.VOID:
+            self.stack.append('amount_extra:' in (attrs.get('x-data') or ''))
+
+    def handle_endtag(self, tag):
+        if tag not in self.VOID and self.stack:
+            self.stack.pop()
 
 
 def _note(html):
@@ -96,9 +127,19 @@ def test_upgrade_button_shows_when_only_pending_tier_is_higher(monkeypatch, sess
 
 
 def test_replacement_and_final_copy_for_paid_attendee(session, bonus_pending):
-    html = _render(make_attendee(session, amount_extra=35), upgrade_modal=True)
-    assert 'x-show="amount_extra == 120">The Bonus Pack replaces your T-Shirt.' in html
+    html = _render_window(make_attendee(session, amount_extra=35))
+    assert 'x-show="amount_extra == 120">The Bonus Pack replaces your T-Shirt.</div>' in html
     assert 'Merch upgrades are final. Downgrades are not available.' in html
+
+
+def test_upgrade_notes_sit_last_in_the_form_above_the_total(session, bonus_pending):
+    html = _render_window(make_attendee(session, amount_extra=35))
+    notes = html.index('<div class="mt-3 mb-2" x-show="amount_extra != 35">')
+    assert html.count('Merch upgrades are final.') == 1
+    assert html.index('id="amount_extra-select"') < notes < html.index('</form>') < html.index('id="upgrade-preview"')
+    scope = _AlpineScope('amount_extra != 35')
+    scope.feed(html)
+    assert scope.found is True
 
 
 def test_current_pack_line_sits_above_the_cards(session, bonus_pending):
@@ -117,7 +158,7 @@ def test_no_current_pack_line_without_merch_or_outside_the_window(session, bonus
 
 def test_leaving_bonus_warns_about_bonus_items(session, bonus_pending, monkeypatch, frozen_now):
     monkeypatch.setattr(c, 'BONUS_START', frozen_now - timedelta(seconds=1))
-    html = _render(make_attendee(session, amount_extra=120), upgrade_modal=True)
+    html = _render_window(make_attendee(session, amount_extra=120))
     assert 'x-show="amount_extra == 200">This replaces your Bonus Pack. You will no longer receive the Bonus Pack items.' in html
 
 
@@ -125,7 +166,7 @@ def test_unlisted_current_amount_renders(session, bonus_pending):
     # Saving an unlisted amount fails in the receipt presave hook, so set it in memory; the template only reads it.
     attendee = make_attendee(session, amount_extra=35)
     attendee.amount_extra = 50
-    html = _render(attendee, upgrade_modal=True)
+    html = _render_window(attendee)
     assert 'Merch upgrades are final.' in html
 
 
