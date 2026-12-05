@@ -755,7 +755,7 @@ class MagModel(SQLModel):
 
         except Exception as error:
             log.debug(
-                'Ignoring error coercing value for column {}.{}: {}', self.__tablename__, column.name, error)
+                'Ignoring error coercing value for column %s.%s: %s', self.__tablename__, column.name, error)
         return value
 
     def apply(self, params, *, bools=(), checkgroups=(), restricted=True, ignore_csrf=True):
@@ -2273,7 +2273,7 @@ class UberSession(sqlalchemy.orm.Session):
                 self.commit()
                 return models
             except IntegrityError as error:
-                log.debug('Bulk insert failed: {}', error)
+                log.debug('Bulk insert failed: %s', error)
                 self.rollback()
 
                 # Bulk insert failed, so insert one at a time and ignore errors
@@ -2284,7 +2284,7 @@ class UberSession(sqlalchemy.orm.Session):
                         self.commit()
                         inserted_models.append(model)
                     except IntegrityError:
-                        log.debug('Individual insert failed: {}', error)
+                        log.debug('Individual insert failed: %s', error)
                         # Ignore db integrity errors
                         self.rollback()
                 return inserted_models
@@ -2337,7 +2337,7 @@ class UberSession(sqlalchemy.orm.Session):
                     assert team.id not in duplicate_teams, 'circular reference in duplicate_of: {}'.format(
                         duplicate_teams)
             except Exception:
-                log.error('attempt to log into invalid team {}', team_id, exc_info=True)
+                log.error('attempt to log into invalid team %s', team_id, exc_info=True)
                 raise HTTPRedirect('../mits/login_explanation')
             else:
                 cherrypy.session['mits_team_id'] = team.id
