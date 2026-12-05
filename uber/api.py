@@ -2064,7 +2064,8 @@ class ScheduleLookup:
         Records `expected` as the synced Guidebook data for an event, only if the event still matches it.
         """
         with Session() as session:
-            event = session.query(Event).filter(Event.id == id).first()
+            # The row stays locked until commit so a concurrent edit cannot be overwritten by this snapshot.
+            event = session.query(Event).filter(Event.id == id).with_for_update(of=Event).first()
             if not event:
                 return {'success': False, 'reason': 'not_found'}
 
