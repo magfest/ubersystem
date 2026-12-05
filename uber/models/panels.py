@@ -137,7 +137,8 @@ class Event(MagModel, table=True):
                 if label:
                     panel_tracks.add(label)
         
-        tracks = list(set(tracks) | panel_tracks)
+        # Sorted: set order varies by process, and sync checks compare this dict as a whole.
+        tracks = sorted(set(tracks) | panel_tracks)
 
         return {
             'name': self.name,
