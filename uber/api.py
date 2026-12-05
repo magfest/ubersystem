@@ -72,13 +72,13 @@ def _make_jsonrpc_handler(services, debug=c.DEV_BOX, precall=lambda body: None):
 
         def error(status, code, message):
             response = {'jsonrpc': '2.0', 'id': id, 'error': {'code': code, 'message': message}}
-            log.debug('Returning error message: {}', repr(response).encode('utf-8'))
+            log.debug('Returning error message: %s', repr(response).encode('utf-8'))
             cherrypy.response.status = status
             return response
 
         def success(result):
             response = {'jsonrpc': '2.0', 'id': id, 'result': result}
-            log.debug('Returning success message: {}', {
+            log.debug('Returning success message: %s', {
                 'jsonrpc': '2.0', 'id': id, 'result': len(result) if is_listy(result) else str(result).encode('utf-8')})
             cherrypy.response.status = 200
             return response
@@ -87,7 +87,7 @@ def _make_jsonrpc_handler(services, debug=c.DEV_BOX, precall=lambda body: None):
         if not isinstance(request_body, dict):
             return error(400, ERR_INVALID_JSON, 'Invalid json input: {!r}'.format(request_body))
 
-        log.debug('jsonrpc request body: {}', repr(request_body).encode('utf-8'))
+        log.debug('jsonrpc request body: %s', repr(request_body).encode('utf-8'))
 
         id, params = request_body.get('id'), request_body.get('params', [])
         if 'method' not in request_body:

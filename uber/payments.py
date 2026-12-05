@@ -931,7 +931,7 @@ class RefundRequest(TransactionRequest):
         self.total_refundable += txn.amount - already_refunded
 
     def process_txn_refund(self, department=None):
-        log.debug('REFUND: attempting to refund card transaction with ID {} {} cents.',
+        log.debug('REFUND: attempting to refund card transaction with ID %s %s cents.',
                   self.charge_id, str(self.amount))
 
         message = self.send_refund_request(self.session, self.amount, self.charge_id, self.txns[0].intent_id)
@@ -1002,7 +1002,7 @@ class RefundRequest(TransactionRequest):
         else:
             model_id = None
 
-        log.debug('REFUND: attempting to refund card transaction with ID {} {} cents',
+        log.debug('REFUND: attempting to refund card transaction with ID %s %s cents',
                   self.charge_id, str(self.amount))
 
         # The refund's intent ID is built from incr_id before the tracker is saved
