@@ -24,7 +24,7 @@ from uber.config import c
 from uber.errors import CSRFException
 from uber.models import (AdminAccount, ApiToken, Attendee, AttendeeAccount, Attraction, AttractionFeature, AttractionEvent,
                          ArtShowApplication, ArtistMarketplaceApplication, BadgeInfo, Department, DeptMembership,
-                         DeptRole, Event, IndieJudge, IndieStudio, Job, Session, Shift, Group,
+                         DeptRole, Event, EventLocation, IndieJudge, IndieStudio, Job, Session, Shift, Group,
                          GuestGroup, LotteryApplication)
 from uber.models.hotel import (HotelExportLog, HotelRoomInventory, InventoryPartition, LotteryHotel,
                                RoomAssignment, room_assignment_occupant)
@@ -2032,6 +2032,55 @@ class ScheduleLookup:
                 }
                 for event in sorted(session.query(Event).all(), key=lambda e: [e.start_time, e.location_name])
             ]
+
+    def guidebook_events(self):
+        """
+        Returns every event with its Guidebook sync snapshot, plus all locations, for the Guidebook sync.
+        """
+        with Session() as session:
+            events = []
+            for event in session.query(Event).all():
+                synced = 'guidebook' in event.last_synced
+                events.append({
+                    'id': event.id,
+                    'current': event.guidebook_data,
+                    'approved': (event.last_synced.get('data') or {}).get('guidebook'),
+                    'synced_at': event.last_synced_dt('guidebook').isoformat() if synced else None,
+                    'start_utc': event.start_time.astimezone(pytz.UTC).isoformat(),
+                    'end_utc': event.end_time.astimezone(pytz.UTC).isoformat(),
+                    'location_id': event.event_location_id,
+                })
+            locations = [{
+                'id': location.id,
+                'name': location.name,
+                'room': location.room,
+                'schedule_name': location.schedule_name,
+            } for location in session.query(EventLocation).all()]
+            return {'events': events, 'locations': locations}
+
+    @api_auth('api_update')
+    def mark_guidebook_synced(self, id, expected):
+        """
+        Records `expected` as the synced Guidebook data for an event, only if the event still matches it.
+        """
+        with Session() as session:
+            event = session.query(Event).filter(Event.id == id).first()
+            if not event:
+                return {'success': False, 'reason': 'not_found'}
+
+            # An edit between the sync's read and this write must stay on the Updates page.
+            if event.guidebook_data != expected:
+                return {'success': False, 'reason': 'changed'}
+
+            # Reassigning the top-level key first is what flags the MutableDict column as dirty.
+            event.update_last_synced('guidebook', str(datetime.now(pytz.UTC)))
+            if not event.last_synced.get('data'):
+                event.last_synced['data'] = {}
+            event.last_synced['data']['guidebook'] = expected
+            event.skip_last_updated = True
+            session.add(event)
+            session.commit()
+            return {'success': True}
 
 
 @all_api_auth('api_read')
