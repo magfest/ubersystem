@@ -89,16 +89,57 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
 
 <div class="row g-3 mb-3">
 {% block add_ons %}
+{% macro merch_opens(group) %}The {{ group.names|readable_join }} {{ "opens" if group.names|length == 1 else "open" }} at {{ group.phrase }}{% endmacro %}
 {% if c.ADDONS_ENABLED %}
     {{ badge_extras.amount_extra(id=id_upgrade_prepend ~ "amount_extra", **{'x-model': "amount_extra"}) }}
+    {% set merch_opts = attendee.available_amount_extra_opts %}
+    {% set merch_other_values = merch_opts|map(attribute='value')|reject('equalto', attendee.amount_extra)|list %}
     {% if not receipt or upgrade_modal %}
+        {% set merch_read_only = locked_fields|default(None, true) and 'amount_extra' in locked_fields and not upgrade_modal %}
+        {% set merch_pending_opts = {} if merch_read_only else c.merch_pending_opts(values=merch_other_values) %}
+        {% set merch_groups = c.merch_pending_groups(merch_pending_opts) %}
+        {% block merch_release_note scoped %}
+        {% if merch_pending_opts %}
+        {% set merch_it = "it" if merch_pending_opts|length == 1 else "them" %}
+        {% set merch_after = "each opening time" if merch_groups|length > 1 else "it opens" if merch_pending_opts|length == 1 else "they open" %}
+        {% set merch_reload %}Reload this page after {{ merch_after }} to buy {{ merch_it }}. Reloading earlier will not unlock {{ merch_it }}.{% endset %}
+        <div class="alert alert-info mb-0">
+            {% for group in merch_groups %}
+            <div>{{ merch_opens(group) }}.{% if merch_groups|length == 1 %} {{ merch_reload }}{% endif %}</div>
+            {% endfor %}
+            {% if merch_groups|length > 1 %}
+            <div>{{ merch_reload }}</div>
+            {% endif %}
+        </div>
+        {% endif %}
+        {% endblock %}
+        {% block merch_current_pack scoped %}
+        {% if upgrade_modal and attendee.amount_extra in c.DONATION_TIERS and attendee.amount_extra %}
+        <div class="mt-3"><strong>Your current pack:</strong> {{ c.DONATION_TIERS[attendee.amount_extra] }} ({{ attendee.amount_extra|format_currency }}). You'll pay only the difference.</div>
+        {% endif %}
+        {% endblock %}
         {{ form_macros.card_select(badge_extras.amount_extra,
-            attendee.available_amount_extra_opts, disabled_opts=c.SOLD_OUT_MERCH_TIERS,
+            merch_opts, disabled_opts=c.SOLD_OUT_MERCH_TIERS,
+            pending_opts=merch_pending_opts,
             target_field_id=id_upgrade_prepend ~ "amount_extra") }}
+        {% if not upgrade_modal %}
+        {% include "forms/attendee/merch_upgrade_notes.html" %}
+        {% endif %}
     {% else %}
+        {% set merch_upgrade_tiers = c.AVAILABLE_MERCH_TIERS + c.NOT_YET_OPEN_MERCH_TIERS %}
+        {% set can_upgrade_merch = merch_upgrade_tiers and attendee.amount_extra < merch_upgrade_tiers|max and c.ONLINE_PAYMENT_AVAILABLE %}
+        {% set merch_pending_opts = c.merch_pending_opts(values=merch_other_values) if can_upgrade_merch else {} %}
+        {% set merch_groups = c.merch_pending_groups(merch_pending_opts) %}
         <div class="col-sm">
             <div class="form-text">{{ badge_extras.amount_extra.label.text }}</div>
-            <div class="form-control-plaintext h5">{{ attendee.amount_extra_label or "None" }}{% if c.AVAILABLE_MERCH_TIERS and attendee.amount_extra < c.AVAILABLE_MERCH_TIERS[-1] and c.ONLINE_PAYMENT_AVAILABLE %}{{ macros.upgrade_button('amount-extra', text="Purchase Merch" if attendee.amount_extra == 0 else "Upgrade") }}{% endif %}</div>
+            <div class="form-control-plaintext h5">{{ attendee.amount_extra_label or "None" }}{% if can_upgrade_merch %}{{ macros.upgrade_button('amount-extra', text="Purchase Merch" if attendee.amount_extra == 0 else "Upgrade") }}{% endif %}</div>
+            {% if merch_groups %}
+            <div class="form-text">
+                {% for group in merch_groups %}
+                <div>{{ merch_opens(group) }}.</div>
+                {% endfor %}
+            </div>
+            {% endif %}
         </div>
     {% endif %}
 {% endif %}
@@ -162,4 +203,8 @@ get shirtSize() { return (this.getsFreeEventShirt() && !this.eventShirtOptOut())
 {% endif %}
 {% endblock %}
 
+{# Last inside the Alpine scope, which ends with this div, so the notes sit above the upgrade window's total. #}
+{% if upgrade_modal %}
+{% include "forms/attendee/merch_upgrade_notes.html" %}
+{% endif %}
 </div>

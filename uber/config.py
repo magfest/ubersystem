@@ -247,6 +247,11 @@ def really_past_mivs_deadline(deadline):
     return uber.utils.localized_now() > (deadline + timedelta(minutes=c.MIVS_SUBMISSION_GRACE_PERIOD))
 
 
+def _merch_open_time(opens):
+    """Return a merch opening time as attendee copy, e.g. "7:00 PM EST"."""
+    return f"{opens:%I:%M %p %Z}".lstrip('0')
+
+
 class _Overridable:
     "Base class we extend below to allow plugins to add/override config options."
     @classmethod
@@ -675,15 +680,14 @@ class Config(_Overridable):
             code_count = pc_code_sum[0][0]
         return int(code_count) if code_count else 0
 
-    def get_comped_promo_codes(self, discount_on):
+    def get_comped_promo_codes(self, discount_on, session=None):
         from uber.models import Session, PromoCode
-        with Session() as session:
-            pc_code_sum = session.query(func.sum(PromoCode.uses_remaining)).filter(
+
+        with contextlib.nullcontext(session) if session is not None else Session() as s:
+            code_count = s.query(func.sum(PromoCode.uses_remaining)).filter(
                 or_(PromoCode.cost > 0, PromoCode.group_id == None),
                 PromoCode.discount == None, PromoCode.uses_remaining > 0,
-                PromoCode.discount_on.contains(discount_on)).all()
-            
-            code_count = pc_code_sum[0][0]
+                PromoCode.discount_on.contains(discount_on)).scalar()
         return int(code_count) if code_count else 0
 
     @request_cached_property
@@ -882,6 +886,12 @@ class Config(_Overridable):
         return []
 
     @property
+    def KICKIN_LEVELS(self):
+        # A level is a config name (SHIRT_LEVEL, SHIRT_START); a tier is its price, the key used everywhere else.
+        # A level set to 0 is off. Keeping it would key kickin_stock_matrix on the "No thanks" price.
+        return [level for level in ['SHIRT', 'SUPPORTER', 'SEASON', 'BONUS'] if getattr(self, level + "_LEVEL", 0) != 0]
+
+    @property
     def LOCKED_ITEMS(self):
         # Return a list of items configured in `unavailable_items` based on their value
         # Mainly for use on the statistics summary page
@@ -890,7 +900,7 @@ class Config(_Overridable):
             if badge_var.lower() in c.UNAVAILABLE_ITEMS:
                 locked.append(getattr(self, badge_var))
 
-        for level in ['SHIRT', 'SUPPORTER', 'SEASON']:
+        for level in self.KICKIN_LEVELS:
             if level.lower() in c.UNAVAILABLE_ITEMS:
                 locked.append(getattr(self, level + "_LEVEL"))
 
@@ -924,19 +934,15 @@ class Config(_Overridable):
                 label_dict[badge_type] = c.BADGES[badge_type]
         return label_dict
 
-    @property
+    @request_cached_property
     def kickin_availability_matrix(self):
-        return dict([[
-            getattr(self, level + "_LEVEL"), getattr(self, level + "_AVAILABLE")]
-            for level in ['SHIRT', 'SUPPORTER', 'SEASON']
-        ])
+        return {getattr(self, level + "_LEVEL"): getattr(self, level + "_AVAILABLE")
+                for level in self.KICKIN_LEVELS}
     
     @property
     def kickin_stock_matrix(self):
-        return dict([[
-            getattr(self, level + "_LEVEL"), getattr(self, level + "_STOCK")]
-            for level in ['SHIRT', 'SUPPORTER', 'SEASON']
-        ])
+        return {getattr(self, level + "_LEVEL"): getattr(self, level + "_STOCK", None)
+                for level in self.KICKIN_LEVELS}
     
     @property
     def EXTRA_ADDON_STATS(self):
@@ -1009,8 +1015,14 @@ class Config(_Overridable):
 
         return reg_type_opts
 
-    @property
+    @request_cached_property
     def SOLD_OUT_MERCH_TIERS(self):
+        # Cached per request: one stock snapshot per page. Purchase handlers re-count live before they commit.
+        # Also lists INCOMPLETE_TIMED_MERCH_TIERS, which attendees see as Sold Out with nothing logged.
+        incomplete = self.INCOMPLETE_TIMED_MERCH_TIERS
+        return incomplete + [price for price in self._stocked_out_merch_tiers() if price not in incomplete]
+
+    def _stocked_out_merch_tiers(self):
         if not self.SHARED_KICKIN_STOCKS:
             return [price for price, available in self.kickin_availability_matrix.items() if available is False]
 
@@ -1024,8 +1036,83 @@ class Config(_Overridable):
         return []
 
     @property
+    def INCOMPLETE_TIMED_MERCH_TIERS(self):
+        """Return prices of timed levels missing a [[donation_tier]] label or a [donation_tier_descriptions] entry.
+
+        The pending card needs both, so these tiers are not sold. Levels without a <level>_start keep selling
+        without a description entry.
+        """
+        incomplete = []
+        for level in self.KICKIN_LEVELS:
+            price = getattr(self, level + '_LEVEL')
+            if getattr(self, level + '_START', None) and (
+                    price not in self.DONATION_TIERS or price not in self.DONATION_TIER_ITEMS):
+                incomplete.append(price)
+        return incomplete
+
+    def merch_tier_stock(self, price):
+        """Return the stock limit for a kick-in level's price, or None when it has none."""
+        stock = self.kickin_stock_matrix.get(price)
+        if stock is None or str(stock).strip() == '':
+            return None
+        return int(stock)
+
+    def merch_tier_live_count(self, price, session, exclude_ids=()):
+        """Count holders of a kick-in level inside the caller's transaction, uncached.
+
+        Unlike <LEVEL>_COUNT, this sees rows the session has flushed but not committed.
+        """
+        return self.get_kickin_count(price, session, exclude_ids) + self.get_comped_promo_codes(price, session)
+
+    @property
     def AVAILABLE_MERCH_TIERS(self):
-        return sorted([price for price, name in self.DONATION_TIERS.items() if price not in self.SOLD_OUT_MERCH_TIERS])
+        unavailable = set(self.SOLD_OUT_MERCH_TIERS) | set(self.NOT_YET_OPEN_MERCH_TIERS)
+        return sorted([price for price in self.DONATION_TIERS if price not in unavailable])
+
+    @property
+    def MERCH_TIER_OPENS(self):
+        # Reads the clock on every access, so a level opens at its <level>_start without a restart.
+        now = uber.utils.localized_now()
+        opens = {}
+        for level in self.KICKIN_LEVELS:
+            start = getattr(self, level + '_START', None)
+            if start and now < start:
+                opens[getattr(self, level + '_LEVEL')] = start
+        return opens
+
+    @property
+    def NOT_YET_OPEN_MERCH_TIERS(self):
+        # Sold out wins. A release postponed with unavailable_items must not tell attendees it "opens at" a time.
+        return [price for price in self.MERCH_TIER_OPENS if price not in self.SOLD_OUT_MERCH_TIERS]
+
+    def merch_opens_phrase(self, opens):
+        """Return an opening datetime as attendee copy, e.g. "12:00 PM EDT on October 20"."""
+        return f"{_merch_open_time(opens)} on {opens:%B} {opens.day}"
+
+    def merch_pending_opts(self, values=None):
+        """Return card_select pending_opts for every tier not yet open, limited to `values` when given."""
+        # Read MERCH_TIER_OPENS once; a second read can drop a tier that opened in between.
+        opens_by_price = self.MERCH_TIER_OPENS
+        sold_out = self.SOLD_OUT_MERCH_TIERS
+        pending = {}
+        for price, opens in opens_by_price.items():
+            if price in sold_out or (values is not None and price not in values):
+                continue
+            pending[price] = {
+                'opens': opens,
+                'label': f"Opens {opens:%b} {opens.day}, {_merch_open_time(opens)}",
+                'phrase': self.merch_opens_phrase(opens),
+            }
+        return pending
+
+    def merch_pending_groups(self, pending_opts):
+        """Group merch_pending_opts by opening time, earliest first, with tier names in price order."""
+        groups = {}
+        for price, pending in sorted(pending_opts.items()):
+            group = groups.setdefault(pending['opens'], {'names': [], 'opens': pending['opens'],
+                                                         'phrase': pending['phrase']})
+            group['names'].append(self.DONATION_TIERS[price])
+        return [groups[opens] for opens in sorted(groups)]
 
     @property
     def FORMATTED_MERCH_TIERS(self):
@@ -1318,13 +1405,16 @@ class Config(_Overridable):
     def HTTP_METHOD(self):
         return cherrypy.request.method.upper()
 
-    def get_kickin_count(self, kickin_level):
+    def get_kickin_count(self, kickin_level, session=None, exclude_ids=()):
         from uber.models import Session, Attendee
-        with Session() as session:
-            count = session.query(Attendee).filter_by(amount_extra=kickin_level).filter(
-                    ~Attendee.badge_status.in_([c.INVALID_GROUP_STATUS, c.INVALID_STATUS,
-                                                c.IMPORTED_STATUS, c.REFUNDED_STATUS])).count()
-        return count
+
+        with contextlib.nullcontext(session) if session is not None else Session() as s:
+            query = s.query(Attendee).filter_by(amount_extra=kickin_level).filter(
+                ~Attendee.badge_status.in_([c.INVALID_GROUP_STATUS, c.INVALID_STATUS,
+                                            c.IMPORTED_STATUS, c.REFUNDED_STATUS]))
+            if exclude_ids:
+                query = query.filter(~Attendee.id.in_(exclude_ids))
+            return query.count()
 
     def get_shirt_count(self, shirt_enum_key):
         from uber.models import Session, Attendee
@@ -1371,6 +1461,11 @@ class Config(_Overridable):
     @dynamic
     def SHIRT_COUNT(self):
         return self.get_kickin_count(self.SHIRT_LEVEL) + self.get_comped_promo_codes(self.SHIRT_LEVEL)
+
+    @request_cached_property
+    @dynamic
+    def BONUS_COUNT(self):
+        return self.get_kickin_count(self.BONUS_LEVEL) + self.get_comped_promo_codes(self.BONUS_LEVEL)
 
     @property
     @dynamic
@@ -2269,12 +2364,18 @@ else:
     c.DONATION_TIER_OPTS = [(amt, '+ ${}: {}'.format(amt, desc) if amt else desc) for amt, desc in c.DONATION_TIER_OPTS]
 
 c.DONATION_TIER_ITEMS = {}
+c.STANDALONE_DONATION_TIERS = set()
 c.DONATION_TIER_DESCRIPTIONS = _config.get('donation_tier_descriptions', {})
-for _ident, _tier in c.DONATION_TIER_DESCRIPTIONS.items():
-    try:
-        [price] = [amt for amt, name in c.DONATION_TIERS.items() if name == _tier['name']]
-    except ValueError:
-        pass
+for _ident, _tier in list(c.DONATION_TIER_DESCRIPTIONS.items()):
+    _matches = [amt for amt, name in c.DONATION_TIERS.items() if name == _tier['name']]
+    if len(_matches) != 1:
+        # Keeping the entry would reuse `price` from the previous entry or the DISCOUNT_ON_OPTS loop above.
+        # Its items, card and standalone flag would then attach to the wrong tier.
+        log.warning(f"Ignoring [donation_tier_descriptions] entry '{_ident}': name '{_tier['name']}' "
+                    f"matches {len(_matches)} [[donation_tier]] labels, expected exactly 1")
+        del c.DONATION_TIER_DESCRIPTIONS[_ident]
+        continue
+    [price] = _matches
 
     if price and c.MERCH_TAX and c.INCLUDE_MERCH_TAX:
         total = price + c.get_amount_extra_tax(price)
@@ -2285,6 +2386,8 @@ for _ident, _tier in c.DONATION_TIER_DESCRIPTIONS.items():
     _tier['value'] = price
     if price:  # ignore the $0 kickin level
         c.DONATION_TIER_ITEMS[price] = _tier['merch_items'] or _tier['description'].split('|')
+        if _tier.get('standalone'):
+            c.STANDALONE_DONATION_TIERS.add(price)
 
 c.STORE_ITEM_NAMES = [desc for val, desc in c.STORE_PRICE_OPTS]
 c.FEE_ITEM_NAMES = [desc for val, desc in c.FEE_PRICE_OPTS]
