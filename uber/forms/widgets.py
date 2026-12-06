@@ -1,11 +1,14 @@
-import six
 import logging
-from dateutil import parser as dateparser
+import six
 
-from markupsafe import escape, Markup
-from wtforms.widgets import NumberInput, html_params, CheckboxInput, TextInput, Select, HiddenInput
+from collections.abc import Iterator
+from dateutil import parser as dateparser
+from markupsafe import Markup, escape
+from wtforms.fields import Field
+from wtforms.widgets import CheckboxInput, HiddenInput, Select, TextInput, html_params
 from uber.config import c
 from uber.custom_tags import linebreaksbr
+from uber.jinja import JinjaEnv
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +37,39 @@ class MultiCheckbox():
         return Markup(''.join(html))
 
 
-class IntSelect():
+class MultiCheckboxWithTooltip:
+    """
+    Variant of MultiCheckbox that adds a tooltip, such as for volunteer
+    department descriptions.
+    """
+    @staticmethod
+    def __get_checkbox_args(
+        field: Field,
+        kwargs: dict[str, str]
+    ) -> Iterator[html_params]:
+        field_id = kwargs.pop('id', field.id)
+        for value, (label, desc), checked, _ in field.iter_choices():
+            choice_id = f'{field_id}-{value}'
+            options = dict(kwargs, name=field.name, value=value, id=choice_id)
+            if 'readonly' in options:
+                options['disabled'] = True
+            if checked:
+                options['checked'] = 'checked'
+            yield choice_id, html_params(**options), label, desc
+
+    def __call__(
+        self, field: Field, choices: tuple[int, str] | None = None,
+        **kwargs: str
+    ) -> Markup:
+        choices = choices or field.choices
+        field.choices = choices
+        kwargs.setdefault('type', 'checkbox')
+        return Markup(JinjaEnv.env().get_template(
+            'forms/widgets/multi_checkbox_with_tooltip.html'
+        ).render(choices=self.__get_checkbox_args(field, kwargs)))
+
+
+class IntSelect:
     """
     Renders an Integer or Decimal field as a select dropdown, e.g., the "badges" dropdown for groups.
     The list of choices can be provided on init or during render and should be a list of (value, label) tuples.
@@ -177,7 +212,7 @@ class DateTimePicker(TextInput):
             start_dt = field.data
         elif 'start_dt' not in kwargs or kwargs['start_dt'] is not None:
             start_dt = kwargs.get('start_dt', c.EPOCH)
-        
+
         if start_dt:
             if isinstance(start_dt, six.string_types):
                 start_dt = c.EVENT_TIMEZONE.localize(dateparser.parse(start_dt))
@@ -187,7 +222,7 @@ class DateTimePicker(TextInput):
             date_info += f"\nminDate: '{kwargs.get('min_date', c.SHIFTS_EPOCH).isoformat()}',"
         if 'max_date' not in kwargs or kwargs['max_date'] is not None:
             date_info += f"\nmaxDate: '{kwargs.get('max_date', c.SHIFTS_ESCHATON).isoformat()}',"
-        
+
         if isinstance(start_dt, six.string_types):
             start_dt = c.EVENT_TIMEZONE.localize(dateparser.parse(start_dt))
         html = f"""
@@ -287,7 +322,7 @@ class UniqueList(TextInput):
                 text_prop = 'label'
             if hasattr(field, 'validate_choice'):
                 enforce = 'true' if field.validate_choice == True else 'false'
-        
+
         return f'''
         <script type="text/javascript">
         $().ready(function () {{
@@ -345,7 +380,7 @@ class Ranking():
     def __init__(self, choices=None, **kwargs):
         self.choices = choices
         super().__init__(**kwargs)
-    
+
     def extra_info_list(self, choice_item, show_staff_rates=False):
         # Rankings can have a few properties that are displayed differently, but all of them are optional
         # They can be: price (sub-header), staff_price (sub-header displayed during staff lottery),
@@ -367,7 +402,7 @@ class Ranking():
         if choice_item.get('footnote'):
             extra_info.append(f"""<div class="form-text">{linebreaksbr(choice_item["footnote"])}</div>""")
         return extra_info
-    
+
     def __call__(self, field, choices=None, show_staff_rates=False, **kwargs):
         # Resolve choices in precedence order: an explicit `choices=` kwarg
         # passed at render time; then whatever bind_field wrote onto the
