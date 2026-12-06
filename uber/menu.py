@@ -110,7 +110,7 @@ def get_external_schedule_menu_name():
             url = urlparse(c.ALT_SCHEDULE_URL)
             return 'View External Public Schedule on {}'.format(url.netloc)
         except Exception:
-            log.warning('Menu: Unable to parse ALT_SCHEDULE_URL: "{}"', c.ALT_SCHEDULE_URL)
+            log.warning('Menu: Unable to parse ALT_SCHEDULE_URL: "%s"', c.ALT_SCHEDULE_URL)
             return 'View External Public Schedule'
 
     return 'View Public Schedule'
