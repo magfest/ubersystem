@@ -39,6 +39,18 @@ def test_bio_image_upload_makes_guest_stale(session):
     assert 'guidebook_header' in image_updates[guest.id]
 
 
+def test_guest_with_new_text_and_images_listed_once(session):
+    guest, bio = _guest(session, desc='Old text')
+    _mark_synced(guest)
+    bio.desc = 'New text'
+    _stamp(bio, AFTER)
+    _file(session, bio, 'GuestBio', 'guidebook_header', AFTER)
+    _file(session, bio, 'GuestBio', 'guidebook_thumbnail', AFTER)
+    cl_updates, _, image_updates = GuidebookUtils.get_changed_models(session)
+    assert cl_updates['Guest'].count(guest) == 1
+    assert image_updates[guest.id] == ['guidebook_header', 'guidebook_thumbnail']
+
+
 def test_game_image_upload_makes_game_stale(session):
     game = _game(session)
     _mark_synced(game)

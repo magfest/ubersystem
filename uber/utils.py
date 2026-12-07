@@ -1392,15 +1392,16 @@ class GuidebookUtils():
             model_query, filters = GuidebookUtils.get_guidebook_models(session, key)
             model_query = model_query.filter(or_(*filters))
             for model in model_query:
-                if model.guidebook_data != model.last_synced.get('data', {}).get('guidebook', {}):
-                    cl_updates[label].append(model)
+                changed = model.guidebook_data != model.last_synced.get('data', {}).get('guidebook', {})
                 header_file, thumbnail_file = GuidebookUtils.get_guidebook_images(session, model)
                 if header_file[1] and header_file[1].last_updated > model.last_synced_dt('guidebook'):
-                    cl_updates[label].append(model)
+                    changed = True
                     image_updates[model.id].append('guidebook_header')
                 if thumbnail_file[1] and thumbnail_file[1].last_updated > model.last_synced_dt('guidebook'):
-                    cl_updates[label].append(model)
+                    changed = True
                     image_updates[model.id].append('guidebook_thumbnail')
+                if changed:
+                    cl_updates[label].append(model)
 
         schedule_updates = []
         schedule_query = session.query(Event).filter(
