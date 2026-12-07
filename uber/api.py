@@ -31,7 +31,8 @@ from uber.models.hotel import (HotelExportLog, HotelRoomInventory, InventoryPart
 from uber.hotel.queries import shared_room_eligible_query
 from uber.models.badge_printing import PrintJob
 from uber.serializer import serializer
-from uber.utils import check, check_csrf, normalize_email_legacy, normalize_newlines, is_listy
+from uber.utils import (check, check_csrf, normalize_email_legacy, normalize_newlines, is_listy,
+                        GuidebookUtils)
 
 log = logging.getLogger(__name__)
 
@@ -2082,6 +2083,28 @@ class ScheduleLookup:
             session.add(event)
             session.commit()
             return {'success': True}
+
+    def guidebook_list_items(self):
+        """
+        Returns every record that belongs on a Guidebook custom list, with its sync snapshot and image metadata.
+        """
+        with Session() as session:
+            return {'items': GuidebookUtils.guidebook_list_items(session)}
+
+    def guidebook_list_image(self, file_id):
+        """
+        Returns the base64 bytes of a current Guidebook list image, or not_found.
+        """
+        with Session() as session:
+            return GuidebookUtils.guidebook_list_image(session, file_id)
+
+    @api_auth('api_update')
+    def mark_guidebook_list_item_synced(self, category, id, expected):
+        """
+        Records `expected` as the synced data for a list record; refuses with changed, not_found, or image_pending.
+        """
+        with Session() as session:
+            return GuidebookUtils.mark_guidebook_list_item_synced(session, category, id, expected)
 
 
 @all_api_auth('api_read')

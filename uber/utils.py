@@ -1,3 +1,4 @@
+import base64
 import bcrypt
 import cherrypy
 import importlib
@@ -23,11 +24,11 @@ from glob import glob
 from os.path import basename
 from rpctools.jsonrpc import ServerProxy
 from urllib.parse import urlparse, urljoin
-from uuid import uuid4
+from uuid import UUID, uuid4
 from phonenumbers import PhoneNumberFormat
 from pytz import UTC
-from sqlalchemy import func, or_, cast, literal, DateTime
-from sqlalchemy.orm import make_transient
+from sqlalchemy import func, or_, cast, literal, select, DateTime
+from sqlalchemy.orm import aliased, make_transient, selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from uber.config import c, _config, signnow_sdk, threadlocal
@@ -1088,6 +1089,8 @@ def check_pii_consent(params, attendee=None):
 
 
 class GuidebookUtils():
+    IMAGE_FLAGS = ('guidebook_header', 'guidebook_thumbnail')
+
     @classmethod
     def check_guidebook_image_filetype(cls, pic):
         if pic.filename.split('.')[-1].lower() not in c.GUIDEBOOK_ALLOWED_IMAGE_TYPES:
@@ -1106,10 +1109,27 @@ class GuidebookUtils():
 
     @classmethod
     def get_guidebook_models(cls, session, selected_model=''):
+        from uber.models import File, GuestBio, GuestGroup
+
         model_cls = cls.parse_guidebook_model(selected_model)
         model_query = session.query(model_cls)
+        last_sync = cls.cast_jsonb_to_datetime(model_cls.last_synced['guidebook'])
         stale_filters = [model_cls.last_synced['guidebook'] == None,
-                        cls.cast_jsonb_to_datetime(model_cls.last_synced['guidebook']) < model_cls.last_updated]
+                        last_sync < model_cls.last_updated]
+
+        # Uncorrelated subqueries let Postgres evaluate the image check once instead of scanning file per row.
+        synced = aliased(model_cls)
+        synced_at = cls.cast_jsonb_to_datetime(synced.last_synced['guidebook'])
+        flagged_newer = [or_(*[File.flags[flag].astext == 'true' for flag in cls.IMAGE_FLAGS]),
+                         File.last_updated > synced_at]
+        stale_filters.append(model_cls.id.in_(
+            select(synced.id).join(File, File.fk_id == synced.id).where(*flagged_newer)))
+        if model_cls is GuestGroup:
+            # The event plugin attaches guest images to the bio, and a bio edit leaves the group's last_updated alone.
+            stale_filters.append(GuestGroup.bio.has(GuestBio.last_updated > last_sync))
+            stale_filters.append(model_cls.id.in_(
+                select(synced.id).join(GuestBio, GuestBio.guest_id == synced.id)
+                .join(File, File.fk_id == GuestBio.id).where(*flagged_newer)))
 
         if '_band' in selected_model:
             model_query = model_query.filter_by(group_type=c.BAND)
@@ -1128,21 +1148,235 @@ class GuidebookUtils():
             
         return model_query, stale_filters
 
+    LIST_CATEGORY_MODELS = {
+        'guest': 'GuestGroup_guest',
+        'arena': 'GuestGroup_arena',
+        'band': 'GuestGroup_band',
+        'sidestage': 'GuestGroup_sidestage',
+        'mits': 'MITSGame',
+        'mivs': 'IndieGame',
+        'indie_arcade': 'IndieGame',
+        'indie_retro': 'IndieGame',
+        'dealer': 'Group_dealer',
+    }
+
+    @classmethod
+    def guidebook_category(cls, selected_model, model):
+        """Returns the LIST_CATEGORY_MODELS key for a record loaded under `selected_model`."""
+        if selected_model == 'IndieGame':
+            return {c.MIVS: 'mivs', c.INDIE_ARCADE: 'indie_arcade', c.INDIE_RETRO: 'indie_retro'}[model.showcase_type]
+        return next(key for key, value in cls.LIST_CATEGORY_MODELS.items() if value == selected_model)
+
+    @classmethod
+    def guidebook_list_items(cls, session):
+        """Builds the feed rows for every record on a Guidebook custom list."""
+        from uber.files import FileService
+        from uber.models import GuestGroup
+
+        def image_info(file):
+            if not file:
+                return None
+            updated = file.last_updated
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=UTC)
+            return {'file_id': file.id, 'last_updated': updated.isoformat(), 'extension': file.extension}
+
+        records = []
+        for selected_model in dict.fromkeys(cls.LIST_CATEGORY_MODELS.values()):
+            query, _ = cls.get_guidebook_models(session, selected_model)
+            if selected_model.startswith('GuestGroup'):
+                # Each guest reads its bio for the description and the image parent id.
+                query = query.options(selectinload(GuestGroup.bio))
+            for model in query:
+                try:
+                    category = cls.guidebook_category(selected_model, model)
+                except KeyError:
+                    log.warning(
+                        f"Skipping Guidebook list item {model.id}: unmapped showcase_type {model.showcase_type}")
+                    continue
+                records.append((category, model))
+
+        parent_ids = {model.id: cls.image_parent_ids(model) for _, model in records}
+        files = FileService.files_by_fk_id(
+            session, [i for ids in parent_ids.values() for i in ids], or_flags=list(cls.IMAGE_FLAGS))
+
+        items = []
+        for category, model in records:
+            current = model.guidebook_data
+            newest = cls.newest_guidebook_files(
+                [f for parent_id in parent_ids[model.id] for f in files.get(parent_id, [])])
+            synced = 'guidebook' in model.last_synced
+            items.append({
+                'id': model.id,
+                'category': category,
+                'current': current,
+                'approved': (model.last_synced.get('data') or {}).get('guidebook'),
+                'synced_at': model.last_synced_dt('guidebook').isoformat() if synced else None,
+                # GuestGroup.guidebook_data strips a leading bracket tag from the group name; the feed keeps it.
+                'raw_name': model.group.name if category in ('guest', 'arena', 'band', 'sidestage')
+                else current['guidebook_name'],
+                'header': image_info(newest.get('guidebook_header')),
+                'thumbnail': image_info(newest.get('guidebook_thumbnail')),
+            })
+        return items
+
+    @classmethod
+    def qualifying_list_record(cls, session, model_cls, record_id):
+        """Returns the record if a list feed row exists for it, else None."""
+        for selected_model in dict.fromkeys(cls.LIST_CATEGORY_MODELS.values()):
+            if cls.parse_guidebook_model(selected_model) is not model_cls:
+                continue
+            query, _ = cls.get_guidebook_models(session, selected_model)
+            record = query.filter(model_cls.id == record_id).first()
+            if not record:
+                continue
+            try:
+                cls.guidebook_category(selected_model, record)
+            except KeyError:
+                continue
+            return record
+        return None
+
+    @classmethod
+    def guidebook_list_image(cls, session, file_id):
+        """Returns a base64 image for the current Guidebook header or thumbnail of a list record."""
+        from uber.models import File, GuestBio
+
+        not_found = {'success': False, 'reason': 'not_found'}
+        try:
+            file_id = str(UUID(str(file_id)))
+        except ValueError:
+            return not_found
+
+        file = session.query(File).filter(File.id == file_id).first()
+        if not file or not file.filepath or not any(file.flags.get(flag) for flag in cls.IMAGE_FLAGS):
+            return not_found
+
+        # Other uploads, such as tax forms, are also File rows, so this check is the method's permission boundary.
+        parent_id = file.fk_id
+        if file.fk_model == 'GuestBio':
+            bio = session.query(GuestBio).filter(GuestBio.id == file.fk_id).first()
+            if not bio:
+                return not_found
+            parent_id = bio.guest_id
+            model_name = 'GuestGroup'
+        else:
+            model_name = file.fk_model
+        try:
+            model_cls = session.resolve_model(model_name)
+        except ValueError:
+            return not_found
+
+        record = cls.qualifying_list_record(session, model_cls, parent_id)
+        if not record:
+            return not_found
+
+        if file.id not in {f.id for f in cls.newest_guidebook_files_for(session, record).values()}:
+            return not_found
+
+        try:
+            with open(file.filepath, 'rb') as f:
+                data = f.read()
+        except OSError:
+            return not_found
+        return {'content_type': file.content_type, 'data': base64.b64encode(data).decode('ascii')}
+
+    @classmethod
+    def mark_guidebook_list_item_synced(cls, session, category, record_id, expected):
+        """Records `expected` as the synced snapshot of a list record, once its data and images are approved."""
+        from uber.models import File
+
+        not_found = {'success': False, 'reason': 'not_found'}
+        selected_model = cls.LIST_CATEGORY_MODELS.get(category)
+        try:
+            record_id = str(UUID(str(record_id)))
+        except ValueError:
+            return not_found
+        if not selected_model:
+            return not_found
+
+        model_cls = cls.parse_guidebook_model(selected_model)
+        # The row stays locked until commit so a concurrent edit cannot be overwritten by this snapshot.
+        query, _ = cls.get_guidebook_models(session, selected_model)
+        record = query.filter(model_cls.id == record_id).with_for_update(of=model_cls).first()
+        if not record:
+            return not_found
+        try:
+            if cls.guidebook_category(selected_model, record) != category:
+                return not_found
+        except KeyError:
+            return not_found
+
+        if model_cls.__name__ == 'GuestGroup':
+            # guidebook_data reads the bio and group rows; locking them makes a pending edit finish first.
+            from uber.models import Group, GuestBio
+            session.query(GuestBio).filter(GuestBio.guest_id == record.id).with_for_update(
+                of=GuestBio).populate_existing().all()
+            session.query(Group).filter(Group.id == record.group_id).with_for_update(
+                of=Group).populate_existing().all()
+
+        if record.guidebook_data != expected:
+            return {'success': False, 'reason': 'changed'}
+
+        synced_at = record.last_synced_dt('guidebook')
+        for file in cls.newest_guidebook_files_for(session, record).values():
+            updated = file.last_updated
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=UTC)
+            if 'guidebook' not in record.last_synced or updated > synced_at:
+                return {'success': False, 'reason': 'image_pending'}
+
+        # Reassigning the top-level key first is what flags the MutableDict column as dirty.
+        record.update_last_synced('guidebook', str(datetime.now(UTC)))
+        if not record.last_synced.get('data'):
+            record.last_synced['data'] = {}
+        record.last_synced['data']['guidebook'] = expected
+        record.skip_last_updated = True
+        session.add(record)
+        session.commit()
+        return {'success': True}
+
     @classmethod
     def cast_jsonb_to_datetime(cls, jsonb_col):
         return cast(jsonb_col.astext, DateTime)
     
     @classmethod
-    def get_guidebook_images(cls, session, model):
-        from uber.files import FileService
+    def image_parent_ids(cls, model):
+        """Ids of the rows whose Guidebook images belong to this model: the model, plus a guest's bio."""
+        ids = [model.id]
+        if model.__class__.__name__ == 'GuestGroup' and model.bio:
+            ids.append(model.bio.id)
+        return ids
 
-        header_file = FileService.get_existing_files(session, model, and_flags=['guidebook_header'])
-        thumbnail_file = FileService.get_existing_files(session, model, and_flags=['guidebook_thumbnail'])
+    @classmethod
+    def newest_guidebook_files(cls, files):
+        """Maps each flag in IMAGE_FLAGS to its file with the latest last_updated; a flag with no file is absent."""
+        newest = {}
+        for file in files:
+            for flag in cls.IMAGE_FLAGS:
+                best = newest.get(flag)
+                if file.flags.get(flag) and (not best or (file.last_updated, file.id) > (best.last_updated, best.id)):
+                    newest[flag] = file
+        return newest
+
+    @classmethod
+    def newest_guidebook_files_for(cls, session, model):
+        """Queries the model's flagged image files and returns newest_guidebook_files for them."""
+        from uber.models import File
+
+        files = session.query(File).filter(
+            File.fk_id.in_(cls.image_parent_ids(model)),
+            or_(*[File.flags[flag].astext == 'true' for flag in cls.IMAGE_FLAGS])).all()
+        return cls.newest_guidebook_files(files)
+
+    @classmethod
+    def get_guidebook_images(cls, session, model):
+        newest = cls.newest_guidebook_files_for(session, model)
 
         files_list = []
-
-        files_list.append((f"{model.guidebook_filename}_header.{header_file.extension}", header_file) if header_file else ('', ''))
-        files_list.append((f"{model.guidebook_filename}_thumbnail.{thumbnail_file.extension}", thumbnail_file) if thumbnail_file else ('', ''))
+        for flag, label in zip(cls.IMAGE_FLAGS, ('header', 'thumbnail')):
+            file = newest.get(flag)
+            files_list.append((f"{model.guidebook_filename}_{label}.{file.extension}", file) if file else ('', ''))
 
         return files_list
     
