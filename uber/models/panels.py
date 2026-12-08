@@ -293,6 +293,10 @@ class PanelApplication(MagModel, table=True):
         self.department_name = dept_name
 
     @property
+    def managing_accounts(self):
+        return [self.attendee_account] if self.attendee_account else []
+
+    @property
     def email(self):
         return self.submitter.email if self.submitter else ''
 
