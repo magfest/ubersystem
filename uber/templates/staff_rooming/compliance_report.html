@@ -42,6 +42,10 @@
     <div class="col-md-3 text-end">
       {{ hotel_macros.filter_actions('compliance_report',
             show_reset=(department or search)) }}
+      {% if total %}
+      <a class="btn btn-outline-secondary btn-sm"
+         href="compliance_report_csv?department_id={{ department.id if department else '' }}&search={{ search|urlencode }}">Download CSV</a>
+      {% endif %}
     </div>
   </div>
 </form>

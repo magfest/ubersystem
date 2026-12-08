@@ -19,7 +19,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import lazyload, selectinload
 
 from uber.config import c
-from uber.decorators import ajax, ajax_gettable, all_renderable
+from uber.decorators import ajax, ajax_gettable, all_renderable, csv_file
 from uber.errors import HTTPRedirect
 from uber.hotel.audit import collect_issues, issue_identity
 from uber.hotel.queries import (attendee_search_results, build_room_assignment_query,
@@ -449,6 +449,51 @@ def _parse_local_datetime(value):
     return c.EVENT_TIMEZONE.localize(dt)
 
 
+def _compliance_rows(session, department_id, search_text):
+    """Return (department, unfiltered count, matching rows) for the compliance report."""
+    department = None
+    if department_id:
+        department = session.query(Department).get(department_id)
+        if not department:
+            raise HTTPRedirect('compliance_report?message={}', 'Department not found.')
+    all_results = non_compliant_staffers(session, department_id=department.id if department else None)
+    if not search_text:
+        return department, len(all_results), all_results
+
+    # Match the strings the table shows, so "ADA shift Saturday" or a
+    # department name finds what an admin sees on the page.
+    needle = search_text.lower()
+
+    def _row_matches(attendee, violations):
+        hay = [
+            (attendee.full_name or '').lower(),
+            (attendee.email or '').lower(),
+            ' / '.join(attendee.assigned_depts_labels or []).lower(),
+        ]
+        for req in violations:
+            if getattr(req, 'kind_label', None):
+                hay.append(req.kind_label.lower())
+            if getattr(req, 'night_date', None):
+                # Match both "Sat Jan 10" and "2026-01-10" forms.
+                hay.append(req.night_date.strftime('%a %b %-d').lower())
+                hay.append(req.night_date.isoformat())
+        return any(needle in h for h in hay)
+
+    return department, len(all_results), [(a, v) for (a, v) in all_results if _row_matches(a, v)]
+
+
+def _violation_text(req):
+    """Describe one violation in the same words as compliance_report.html."""
+    night = req.night_date.strftime('%a %b %-d')
+    if req.kind == c.CORE:
+        return f'Core night {night} - needs {req.required_weighted_hours} hours.'
+
+    def _local(dt):
+        return dt.astimezone(c.EVENT_TIMEZONE).strftime('%-I:%M%p') if dt else ''
+    return (f'{req.kind_label} {night} - no shift overlapping '
+            f'{_local(req.shift_window_start)} - {_local(req.shift_window_end)}.')
+
+
 @all_renderable()
 class Root:
     def index(self, session, message=''):
@@ -495,65 +540,16 @@ class Root:
 
     def compliance_report(self, session, message='', department_id='',
                           page='1', page_size='50', search=''):
-        """Non-compliant staffers report - optionally filtered to a
-        single department via the department picker.
+        """Non-compliant staffers report, filterable by department and search.
 
-        Search + pagination live in Python (not SQL) because
-        `non_compliant_staffers` materializes a list of
-        `(attendee, violations)` tuples after running the per-attendee
-        compliance check - we can't push the filter down to the query
-        without rewriting that function. The page sizes are small
-        enough (one row per non-compliant staffer, typically tens to
-        low hundreds even at scale) that the in-Python filter is
-        cheap. Page size defaults to 50, matches the convention on
-        `staffer_rooms`.
+        Search and pagination run in Python, not SQL, because
+        `non_compliant_staffers` computes violations per attendee after the
+        query. One row per non-compliant staffer keeps the list small.
         """
         ps = clamp_page_size(page_size)
         search_text = (search or '').strip()
-
-        department = None
-        if department_id:
-            department = session.query(Department).get(department_id)
-            if not department:
-                raise HTTPRedirect('compliance_report?message={}',
-                                   'Department not found.')
-            all_results = non_compliant_staffers(
-                session, department_id=department.id)
-        else:
-            all_results = non_compliant_staffers(session)
-
-        total_unfiltered = len(all_results)
-
-        if search_text:
-            # Case-insensitive substring match against the attendee's
-            # full name, email, the joined dept-label string the
-            # template displays, and each violation's `kind_label` +
-            # date. The dept and violation strings are how an admin
-            # would describe what they're looking for ("ADA shift
-            # Saturday", "Marketplace department", etc.); matching
-            # them keeps the filter expectations consistent with what
-            # the table actually shows.
-            needle = search_text.lower()
-
-            def _row_matches(attendee, violations):
-                hay = [
-                    (attendee.full_name or '').lower(),
-                    (attendee.email or '').lower(),
-                    ' / '.join(attendee.assigned_depts_labels or []).lower(),
-                ]
-                for req in violations:
-                    if getattr(req, 'kind_label', None):
-                        hay.append(req.kind_label.lower())
-                    if getattr(req, 'night_date', None):
-                        # Match both "Sat 1/10" and "2026-01-10" forms.
-                        hay.append(req.night_date.strftime('%a %b %-d').lower())
-                        hay.append(req.night_date.isoformat())
-                return any(needle in h for h in hay)
-
-            filtered = [(a, v) for (a, v) in all_results
-                        if _row_matches(a, v)]
-        else:
-            filtered = all_results
+        department, total_unfiltered, filtered = _compliance_rows(
+            session, department_id, search_text)
 
         page_slice, total, page_num, page_count = paginate(filtered, page, ps)
         if page_slice:
@@ -575,6 +571,21 @@ class Root:
             'department': department,
             'departments': departments,
         }
+
+    @csv_file
+    def compliance_report_csv(self, out, session, department_id='', search='', **params):
+        """Download every row compliance_report shows for the same filters, unpaginated."""
+        _, _, rows = _compliance_rows(session, department_id, (search or '').strip())
+        if rows:
+            session.query(Attendee).filter(Attendee.id.in_([a.id for a, _ in rows])).options(
+                selectinload(Attendee.shifts).options(lazyload(Shift.attendee))).all()
+
+        out.writerow(['Name', 'Email', 'Departments', 'Weighted Hours', 'Violations'])
+        for attendee, violations in rows:
+            out.writerow([attendee.full_name, attendee.email,
+                          ' / '.join(attendee.assigned_depts_labels),
+                          round(attendee.weighted_hours, 2),
+                          '; '.join(_violation_text(req) for req in violations)])
 
     def staffer_rooms(self, session, message='', page='1', page_size='50',
                       billing='all', hotel_id='', search='', source='all'):
