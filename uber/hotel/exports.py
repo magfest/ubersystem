@@ -598,15 +598,29 @@ def store_export_file(session, hotel, raw, filename, content_type, *,
 
 
 def exports_listing_room(session, assignment_id):
-    """Room exports whose file listed this room, newest first. Exports
-    stored before the ids were recorded are read from disk once."""
-    exports = session.query(HotelExportLog).filter_by(export_type='room_export')
-    for entry in exports.filter(HotelExportLog.assignment_ids == None, HotelExportLog.filepath != ''):  # noqa: E711
-        if os.path.exists(entry.filepath):
-            entry.assignment_ids = sorted(_stored_bookings(entry))
-    session.flush()
-    return (exports.filter(HotelExportLog.assignment_ids.contains([str(assignment_id)]))
+    """Room exports whose file listed this room, newest first."""
+    return (session.query(HotelExportLog)
+            .filter(HotelExportLog.export_type == 'room_export',
+                    HotelExportLog.assignment_ids.contains([str(assignment_id)]))
             .order_by(HotelExportLog.exported_at.desc()).all())
+
+
+def backfill_export_assignment_ids(session, limit=200):
+    """Read the room ids from up to `limit` exports stored before they were
+    recorded. A file this process cannot see is left for a later run."""
+    pending = (session.query(HotelExportLog)
+               .filter(HotelExportLog.export_type == 'room_export',
+                       HotelExportLog.assignment_ids == None)  # noqa: E711
+               .order_by(HotelExportLog.exported_at))
+    done = 0
+    for entry in pending:
+        if done >= limit:
+            break
+        if entry.filepath and not os.path.exists(entry.filepath):
+            continue
+        entry.assignment_ids = sorted(_stored_bookings(entry))
+        done += 1
+    return done
 
 
 def _hotel_assignment_ids(session, hotel_id):

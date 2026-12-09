@@ -927,3 +927,24 @@ def test_a_hand_match_past_the_storage_cap_survives_a_reread(session, no_cherryp
     assert [r['index'] for r in reread] == [0, 1, 2, 3]
     assert reread[3]['status'] == 'matched'
     assert reread[3]['assignment_ids'] == [str(right.id)]
+
+
+def test_review_pages_past_the_cap_follow_file_order(session, no_cherrypy_session, monkeypatch):
+    import inspect
+    from uber.hotel.imports import _store_file
+    from uber.site_sections import hotel_lottery_admin
+
+    monkeypatch.setattr(mapping, 'STORED_ROW_CAP', 2)
+    raw = _room_list_csv([{'email': f'row{i}@example.com'} for i in range(120)])
+    record = _store_file(session, raw, 'big.csv', 'text/csv', None, 'admin', 'T')
+    mapping.prepare_import_review(session, record, raw, 'big.csv')
+    full = mapping.full_parsed_rows(session, record)
+    # The capped slice plus 60 rows matched by hand from past the cap.
+    record.parsed_rows = full[:2] + full[60:120]
+    session.flush()
+
+    review = lambda page: inspect.unwrap(hotel_lottery_admin.Root.review_import)(  # noqa: E731
+        hotel_lottery_admin.Root(), session, id=record.id, page=str(page))
+
+    assert [r['index'] for r in review(1)['rows']] == list(range(50))
+    assert [r['index'] for r in review(2)['rows']] == list(range(50, 100))

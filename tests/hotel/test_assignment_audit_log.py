@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from uber.config import c
 from uber.hotel.assignment_log import assignment_audit_log
-from uber.hotel.exports import store_export_file
+from uber.hotel.exports import backfill_export_assignment_ids, store_export_file
 from uber.models.hotel import HotelExportLog, HotelImportFile
 from uber.models.tracking import Tracking
 
@@ -86,17 +86,23 @@ def test_repeat_exports_collapse_to_the_first(session):
     assert exports[1]['repeats'] == 2 and exports[1]['latest'] == base + timedelta(hours=2)
 
 
-def test_older_exports_are_read_from_their_file_once(session):
+def test_older_exports_are_backfilled_outside_the_page(session, tmp_path):
     hotel, inv, ra = _room(session)
     entry = _export(session, hotel, [ra], ra.created + timedelta(hours=1))
-    entry.assignment_ids = None
+    gone = _export(session, hotel, [ra], ra.created + timedelta(hours=2), name='gone.json')
+    entry.assignment_ids = gone.assignment_ids = None
+    gone.filepath = str(tmp_path / 'not-on-this-pod.json')
     session.flush()
 
-    exports = _own(assignment_audit_log(session, ra), 'export')
+    assert _own(assignment_audit_log(session, ra), 'export') == []
+    assert session.query(HotelExportLog).get(entry.id).assignment_ids is None
 
-    assert [e['entry'].id for e in exports] == [entry.id]
-    session.expire(entry)
-    assert session.query(HotelExportLog).get(entry.id).assignment_ids == [ra.id]
+    assert backfill_export_assignment_ids(session) == 1
+    session.flush()
+
+    assert [e['entry'].id for e in _own(assignment_audit_log(session, ra), 'export')] == [entry.id]
+    # A file this worker cannot see is retried later rather than recorded as empty.
+    assert gone.assignment_ids is None
 
 
 def test_roommates_are_named_and_card_tokens_hidden(session):

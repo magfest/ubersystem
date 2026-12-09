@@ -2163,8 +2163,9 @@ class Root:
                       + (record.unmatched_count or 0))
         # Files above the storage cap keep only a slice in JSONB; anything
         # a filter or a later page might need comes from the file on disk.
+        # Stored rows past the cap are hand matches, out of file order.
         if len(rows) < total_rows and (
-                filter != 'all' or page_num * page_size > len(rows)):
+                filter != 'all' or page_num * page_size > min(len(rows), mapping.STORED_ROW_CAP)):
             rows = mapping.full_parsed_rows(session, record)
 
         assignment_ids = {aid for row in rows for aid in row.get('assignment_ids', [])}
