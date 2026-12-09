@@ -1609,6 +1609,23 @@ class RoomAssignment(MagModel, table=True):
             self.status = c.CANCELLED
 
     @presave_adjustment
+    def tell_roommates_the_room_ended(self):
+        if self.is_new or self.status not in (c.CANCELLED, c.EXPIRED) \
+                or self.orig_value_of('status') not in (c.ASSIGNED, c.SECURED) or not self.is_released:
+            return
+        from uber.hotel.service import email_room_change
+        if self.status == c.EXPIRED:
+            reason = 'expired'
+        elif self.cancellation_confirmation_number:
+            reason = 'hotel'
+        else:
+            reason = 'cancelled'
+        for occupant in self.occupants or []:
+            if occupant.id != self.attendee_id:
+                email_room_change(self.session, 'hotel_room_cancelled_occupant', occupant, self, reason=reason,
+                                  booker_name=getattr(self, 'cancelled_by_name', ''))
+
+    @presave_adjustment
     def ensure_booker_is_occupant(self):
         """The booker (the attendee on `attendee_id`, i.e. the name on the
         reservation) is always one of the room's occupants. We enforce

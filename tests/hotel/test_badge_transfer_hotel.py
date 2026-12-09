@@ -18,6 +18,9 @@ def _actions(attendee):
     return [action for _, action in attendee.hotel_transfer_blockers]
 
 
+QUEUED = []
+
+
 def _transfer(session, monkeypatch, old, recipient=None):
     import uber.site_sections.hotel_lottery as hotel_lottery
     import uber.site_sections.preregistration as prereg
@@ -27,8 +30,9 @@ def _transfer(session, monkeypatch, old, recipient=None):
     if not recipient:
         make_attendee(session, badge_status=c.PENDING_STATUS, transfer_code='XFERHOTEL')
     monkeypatch.setattr(Attendee, 'is_transferable', True)
-    monkeypatch.setattr(prereg.EmailService, 'queue_email', lambda *a, **k: None)
-    monkeypatch.setattr(hotel_lottery.EmailService, 'queue_email', lambda *a, **k: None)
+    del QUEUED[:]
+    monkeypatch.setattr(hotel_lottery.EmailService, 'queue_email',
+                        lambda session, ident, to_model=None, **k: QUEUED.append((ident, to_model, k.get('data'))))
     handler = inspect.unwrap(prereg.Root.complete_badge_transfer)
     with pytest.raises(HTTPRedirect) as redirect:
         handler(prereg.Root(), session, id=old.id, code='XFERHOTEL')
@@ -167,6 +171,9 @@ def test_transfer_removes_the_badge_from_rooms_it_occupies(session, post_request
     assert set(live.occupants) == {booker, other}
     assert live.attendee_id == booker.id and live.status == c.ASSIGNED
     assert old in dead.occupants
+    left = [(to, data) for ident, to, data in QUEUED if ident == 'hotel_room_occupant_left']
+    assert [to for to, _ in left] == [booker]
+    assert left[0][1]['occupant_name'] == old.full_name and left[0][1]['transferred']
 
 
 def test_transfer_passes_the_group_to_the_new_room_leader(session, post_request, monkeypatch):
@@ -257,3 +264,20 @@ def test_recipient_keeps_their_own_address(session, post_request, monkeypatch):
     session.refresh(recipient)
 
     assert {attr: getattr(recipient, attr) for attr in mine} == mine
+
+
+def test_roommates_are_emailed_when_their_room_ends(session, post_request, monkeypatch):
+    import uber.hotel.service as service
+
+    booker, roommate = make_attendee(session), make_attendee(session)
+    ra = make_assignment(session, booker)
+    ra.occupants.append(roommate)
+    session.flush()
+    sent = []
+    monkeypatch.setattr(service, 'email_room_change',
+                        lambda session, ident, to, ra, **data: sent.append((ident, to, data['reason'])))
+
+    ra.status = c.EXPIRED
+    session.flush()
+
+    assert sent == [('hotel_room_cancelled_occupant', roommate, 'expired')]

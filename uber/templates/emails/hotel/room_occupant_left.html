@@ -1,0 +1,26 @@
+<html>
+<head></head>
+<body>
+<p>{{ attendee.first_name }},</p>
+
+<p>
+  <strong>{{ occupant_name }}</strong>
+  {% if transferred %}transferred their {{ c.EVENT_NAME }} badge to someone else, so they have been removed from{% else %}has left{% endif %}
+  your {{ c.EVENT_NAME_AND_YEAR }} hotel room. Your room is not otherwise affected.
+</p>
+
+<ul>
+  {% if hotel_name %}<li><strong>Hotel:</strong> {{ hotel_name }}</li>{% endif %}
+  {% if room_type %}<li><strong>Room type:</strong> {{ room_type }}</li>{% endif %}
+  {% if dates %}<li><strong>Dates:</strong> {{ dates }}</li>{% endif %}
+</ul>
+
+<p>
+  You can invite someone else or review who is staying in the room on
+  <a href="{{ c.URL_BASE }}/hotel_lottery/room?id={{ room_id }}&attendee_id={{ attendee.id }}" target="_blank">your room page</a>.
+  {% if c.HOTEL_LOTTERY_EMAIL %}If you have any questions, please contact us at {{ c.HOTEL_LOTTERY_EMAIL|email_only|email_to_link }}.{% endif %}
+</p>
+
+<p>{{ c.EVENT_NAME }} Hotel Team</p>
+</body>
+</html>

@@ -20,6 +20,7 @@ from uber.models.hotel import (RoomAssignmentInvite, OverflowReveal,
 from uber.hotel.queries import occupant_stay_dates
 from uber.hotel.waitlist import WaitlistError, resize_assignment
 from uber.email import EmailService
+from uber.hotel.service import email_room_change
 from uber.utils import (RegistrationCode, check_csrf, redirect_with_params,
                         validate_model, get_age_from_birthday,
                         normalize_email_legacy)
@@ -647,6 +648,9 @@ def release_badge_from_hotel(session, attendee):
         if ra.is_live:
             ra.occupants.remove(attendee)
             session.add(ra)
+            if ra.is_released and ra.attendee_id != attendee.id:
+                email_room_change(session, 'hotel_room_occupant_left', ra.attendee, ra,
+                                   occupant_name=attendee.full_name, transferred=True)
 
     # A pending award the attendee never saw goes with them.
     for ra in list(attendee.active_room_assignments):
@@ -1306,6 +1310,10 @@ class Root:
         if target and target in (ra.occupants or []):
             ra.occupants.remove(target)
             session.add(ra)
+            if ra.is_live and ra.is_released:
+                email_room_change(session, 'hotel_room_cancelled_occupant', target, ra, reason='removed',
+                                  booker_name=ra.attendee.full_name if ra.attendee else '',
+                                  subject=f'You were removed from a {c.EVENT_NAME_AND_YEAR} hotel room')
             session.commit()
         raise HTTPRedirect(_room_url(
             ra.id, attendee_id,
@@ -1326,6 +1334,9 @@ class Root:
         if viewer in (ra.occupants or []):
             ra.occupants.remove(viewer)
             session.add(ra)
+            if ra.is_live:
+                email_room_change(session, 'hotel_room_occupant_left', ra.attendee, ra,
+                                   occupant_name=viewer.full_name, transferred=False)
             session.commit()
         raise HTTPRedirect(
             'rooms?message={}', 'You have left the room.')
@@ -2205,21 +2216,22 @@ class Root:
 
         room_group = application.parent_application
 
+        if room_group.status == c.PROCESSED or room_group.finalized:
+            application = _clear_application(application)
+        else:
+            application = _reset_group_member(application)
+
+        # Queued after the member is gone so the email's member count is right.
         if room_group.status in [c.COMPLETE, c.PROCESSED, c.AWARDED, c.SECURED]:
             EmailService.queue_email(
                 session, 'hotel_lottery_group_member_left', room_group,
                 subject=f'{application.attendee.first_name} has left your {c.EVENT_NAME} Lottery {c.HOTEL_LOTTERY_GROUP_TERM}',
                 data={'member_name': application.attendee.full_name})
 
-        if room_group.status == c.PROCESSED or room_group.finalized:
-            application = _clear_application(application)
-        else:
-            application = _reset_group_member(application)
-
         if application.status == c.WITHDRAWN:
             raise HTTPRedirect('{}message={}'.format(_return_link(application.attendee.id),
-                               f'You have left the {c.HOTEL_LOTTERY_GROUP_TERM.lower()} \
-                                "{room_group.room_group_name}" and been removed from the hotel lottery.'))
+                               f'You have left the {c.HOTEL_LOTTERY_GROUP_TERM.lower()} '
+                               f'"{room_group.room_group_name}" and been removed from the hotel lottery.'))
         raise HTTPRedirect('index?id={}&message={}&confirm={}&action={}',
                            application.id,
                            f'Successfully left the {c.HOTEL_LOTTERY_GROUP_TERM.lower()} "{room_group.room_group_name}".',
@@ -2303,6 +2315,7 @@ class Root:
                 message = f"Please check the box to confirm you want to cancel your {room_type}."
             else:
                 for room in session.query(RoomAssignment).filter(RoomAssignment.id.in_(cancelled_ids)):
+                    room.cancelled_by_name = ra.attendee.full_name if ra.attendee else ''
                     room.status = c.CANCELLED
                     session.add(room)
                 if ends_entry:

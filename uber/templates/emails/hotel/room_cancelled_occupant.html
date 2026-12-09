@@ -1,0 +1,35 @@
+<html>
+<head></head>
+<body>
+<p>{{ attendee.first_name }},</p>
+
+<p>
+  {% if reason == 'removed' %}
+  <strong>{{ booker_name or 'The room leader' }}</strong> has removed you from their {{ c.EVENT_NAME_AND_YEAR }} hotel room.
+  {% elif reason == 'expired' %}
+  The {{ c.EVENT_NAME_AND_YEAR }} hotel room you were staying in was released because it was not secured with a credit card by its deadline.
+  {% elif reason == 'hotel' %}
+  The {{ c.EVENT_NAME_AND_YEAR }} hotel room you were staying in has been cancelled by the hotel.
+  {% elif booker_name %}
+  <strong>{{ booker_name }}</strong> has cancelled the {{ c.EVENT_NAME_AND_YEAR }} hotel room you were staying in.
+  {% else %}
+  The {{ c.EVENT_NAME_AND_YEAR }} hotel room you were staying in has been cancelled.
+  {% endif %}
+  You no longer have a place in this room.
+</p>
+
+<ul>
+  {% if hotel_name %}<li><strong>Hotel:</strong> {{ hotel_name }}</li>{% endif %}
+  {% if room_type %}<li><strong>Room type:</strong> {{ room_type }}</li>{% endif %}
+  {% if dates %}<li><strong>Dates:</strong> {{ dates }}</li>{% endif %}
+</ul>
+
+<p>
+  Your {{ c.EVENT_NAME }} badge is not affected. You can see your current hotel rooms on your
+  <a href="{{ c.URL_BASE }}/hotel_lottery/rooms?attendee_id={{ attendee.id }}" target="_blank">Hotel Rooms page</a>.
+  {% if c.HOTEL_LOTTERY_EMAIL %}If you have any questions, please contact us at {{ c.HOTEL_LOTTERY_EMAIL|email_only|email_to_link }}.{% endif %}
+</p>
+
+<p>{{ c.EVENT_NAME }} Hotel Team</p>
+</body>
+</html>
