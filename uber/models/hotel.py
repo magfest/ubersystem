@@ -1609,6 +1609,23 @@ class RoomAssignment(MagModel, table=True):
             self.status = c.CANCELLED
 
     @presave_adjustment
+    def tell_roommates_the_room_ended(self):
+        if self.is_new or self.status not in (c.CANCELLED, c.EXPIRED) \
+                or self.orig_value_of('status') not in (c.ASSIGNED, c.SECURED) or not self.is_released:
+            return
+        from uber.hotel.service import email_room_change
+        if self.status == c.EXPIRED:
+            reason = 'expired'
+        elif self.cancellation_confirmation_number:
+            reason = 'hotel'
+        else:
+            reason = 'cancelled'
+        for occupant in self.occupants or []:
+            if occupant.id != self.attendee_id:
+                email_room_change(self.session, 'hotel_room_cancelled_occupant', occupant, self, reason=reason,
+                                  booker_name=getattr(self, 'cancelled_by_name', ''))
+
+    @presave_adjustment
     def ensure_booker_is_occupant(self):
         """The booker (the attendee on `attendee_id`, i.e. the name on the
         reservation) is always one of the room's occupants. We enforce
@@ -2086,6 +2103,9 @@ class HotelExportLog(MagModel, table=True):
     filepath: str = ''
     size: int = 0
 
+    # Ids of the rooms the file listed; None until read from the file.
+    assignment_ids: list | None = Field(sa_type=JSONB(none_as_null=True), default=None, nullable=True)
+
 
 class HotelImportFile(MagModel, table=True):
     """A raw confirmation/cancellation file uploaded for a hotel.
@@ -2294,3 +2314,19 @@ def _ra_after_delete_demote_app(mapper, connection, target):
         return
     _demote_app_if_no_live_rooms(connection, target.lottery_application_id,
                                  exclude_id=target.id)
+
+
+@_sa_event.listens_for(LotteryApplication, 'before_delete')
+def _app_before_delete_release_links(mapper, connection, target):
+    # Neither FK has an ON DELETE rule, so these rows would block the delete.
+    apps = LotteryApplication.__table__
+    rooms = RoomAssignment.__table__
+    connection.execute(
+        sa.update(apps)
+        .where(apps.c.invited_by_id == target.id)
+        .where(apps.c.invite_status == c.INVITE_PENDING)
+        .values(invite_status=c.INVITE_CANCELLED, invite_token=''))
+    connection.execute(
+        sa.update(apps).where(apps.c.invited_by_id == target.id).values(invited_by_id=None))
+    connection.execute(
+        sa.update(rooms).where(rooms.c.lottery_application_id == target.id).values(lottery_application_id=None))

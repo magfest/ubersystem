@@ -535,7 +535,8 @@ def assign_row(session, record, row_index, ra):
     """
     from uber.models.hotel import RoomAssignment
 
-    rows = list(record.parsed_rows or [])
+    # Copied so the edit differs from the loaded value; an in-place change is not saved.
+    rows = [dict(r) for r in record.parsed_rows or []]
     row = next((r for r in rows if str(r.get('index')) == str(row_index)), None)
     stored = row is not None
     if row is None:
@@ -566,8 +567,11 @@ def assign_row(session, record, row_index, ra):
     row['status'] = 'matched'
     # Keep guest fields off the leader when the row names one of the roommates.
     row['via'] = 'roommate' if _names_a_roommate(ra, row.get('mapped') or {}) else ''
-    if stored:
-        record.parsed_rows = rows
+    if not stored:
+        # Kept beside the stored slice so a re-read of the file keeps the match.
+        rows.append(row)
+        rows.sort(key=lambda r: r.get('index') or 0)
+    record.parsed_rows = rows
     # Adjusted incrementally rather than recounted, because the stored
     # rows may be only a slice of the file.
     if previous_status != 'matched':
@@ -830,4 +834,6 @@ def full_parsed_rows(session, record):
         hotel_id=record.hotel_id if record.hotel_id else None)
     if error:
         return stored
-    return rows
+    # Stored rows carry matches made by hand, which a fresh read cannot know.
+    kept = {str(r.get('index')): r for r in stored}
+    return [kept.get(str(r.get('index')), r) for r in rows]

@@ -191,6 +191,22 @@ def queue_confirmation_updated_email(session, ra, previous):
         EmailService.queue_email(session, 'hotel_lottery_confirmation_updated', ra)
 
 
+def email_room_change(session, ident, recipient, ra, subject=None, **data):
+    """Tell one attendee that a room they sleep in or booked changed under them."""
+    from uber.email import EmailService
+    if not recipient or not recipient.email:
+        return
+    inv = ra.inventory
+    dates = ''
+    if ra.assigned_check_in_date and ra.assigned_check_out_date:
+        dates = f"{ra.assigned_check_in_date.strftime('%B %-d')} to {ra.assigned_check_out_date.strftime('%B %-d')}"
+    kwargs = {'subject': subject} if subject else {}
+    # Email data is stored as JSON, so the room is passed as plain text.
+    EmailService.queue_email(session, ident, recipient, data={
+        'room_id': ra.id, 'hotel_name': inv.hotel.name if inv and inv.hotel else '',
+        'room_type': inv.display_name if inv else '', 'dates': dates, **data}, **kwargs)
+
+
 def queue_new_leader_email(session, ra):
     """Tell a new room leader to put their own card down. A room that needs
     no card sends nothing."""

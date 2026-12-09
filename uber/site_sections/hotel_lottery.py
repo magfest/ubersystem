@@ -20,6 +20,7 @@ from uber.models.hotel import (RoomAssignmentInvite, OverflowReveal,
 from uber.hotel.queries import occupant_stay_dates
 from uber.hotel.waitlist import WaitlistError, resize_assignment
 from uber.email import EmailService
+from uber.hotel.service import email_room_change
 from uber.utils import (RegistrationCode, check_csrf, redirect_with_params,
                         validate_model, get_age_from_birthday,
                         normalize_email_legacy)
@@ -608,6 +609,84 @@ def delete_transferred_entry(session, application):
             subject=f'{application.attendee.first_name} has left your {c.EVENT_NAME} Lottery {c.HOTEL_LOTTERY_GROUP_TERM}',
             data={'member_name': application.attendee.full_name})
     session.delete(application)
+
+
+def _hand_over_group(session, application, new_leader):
+    """Make `new_leader` the head of `application`'s group; the old leader
+    becomes a member. Returns every application in the group."""
+    leader_entry = application.to_dict()
+    defaults = LotteryApplication().to_dict()
+
+    # Room state is not copied here: it lives on `RoomAssignment` rows,
+    # which already carry `lottery_application_id` pointing at the
+    # leader's application.
+    for attr in ['earliest_checkin_date', 'latest_checkin_date', 'earliest_checkout_date', 'latest_checkout_date',
+                 'hotel_preference', 'room_type_preference', 'wants_ada', 'ada_requests',
+                 'room_opt_out', 'suite_type_preference', 'suite_terms_accepted', 'guarantee_policy_accepted',
+                 'room_group_name',
+                 'status', 'entry_type', 'current_step']:
+        setattr(new_leader, attr, leader_entry.get(attr))
+        setattr(application, attr, defaults.get(attr))
+
+    all_group_members = application.group_members + [application]
+    for member in all_group_members:
+        if member != new_leader:
+            member.parent_application_id = new_leader.id
+            session.add(member)
+
+    application.status = new_leader.status
+    application.entry_type = c.GROUP_ENTRY
+    new_leader.parent_application_id = None
+    return all_group_members
+
+
+def release_badge_from_hotel(session, attendee):
+    """Drop a badge's hotel ties when it is transferred away: it leaves every
+    live room it sleeps in and its lottery entry is deleted. A group passes to
+    whoever now leads the entry's room, or is disbanded."""
+    for ra in list(attendee.occupied_rooms):
+        if ra.is_live:
+            ra.occupants.remove(attendee)
+            session.add(ra)
+            if ra.is_released and ra.attendee_id != attendee.id:
+                email_room_change(session, 'hotel_room_occupant_left', ra.attendee, ra,
+                                   occupant_name=attendee.full_name, transferred=True)
+
+    # A pending award the attendee never saw goes with them.
+    for ra in list(attendee.active_room_assignments):
+        if not ra.is_released:
+            session.delete(ra)
+
+    app = attendee.lottery_application
+    if not app:
+        return
+
+    handed_off = [ra for ra in session.query(RoomAssignment).filter_by(lottery_application_id=app.id)
+                  if ra.is_live and ra.attendee_id != attendee.id]
+    heirs = {ra.id: ra.attendee.lottery_application for ra in handed_off if ra.attendee}
+    members = list(app.group_members)
+    heir = next((entry for entry in heirs.values() if entry in members), None)
+    if heir:
+        for member in _hand_over_group(session, app, heir):
+            if member != app:
+                EmailService.queue_email(
+                    session, 'group_lottery_leader_changed', member,
+                    subject=f'{c.EVENT_NAME} Lottery {c.HOTEL_LOTTERY_GROUP_TERM} Leader Changed',
+                    data={'old_leader': app, 'old_leader_name': app.group_leader_name,
+                          'new_leader': heir, 'new_leader_name': heir.group_leader_name})
+    elif members:
+        _disband_room_group(session, app, commit=False)
+
+    for ra in handed_off:
+        entry = heir or heirs.get(ra.id)
+        ra.lottery_application_id = entry.id if entry else None
+        session.add(ra)
+    session.flush()
+    for entry in {e.id: e for e in [heir, *heirs.values()] if e}.values():
+        entry.sync_award_status(session)
+    # Stale after the re-parenting above; a delete would null the members' new parent.
+    session.expire(app, ['group_members'])
+    delete_transferred_entry(session, app)
 
 
 def _reset_group_member(application):
@@ -1231,6 +1310,10 @@ class Root:
         if target and target in (ra.occupants or []):
             ra.occupants.remove(target)
             session.add(ra)
+            if ra.is_live and ra.is_released:
+                email_room_change(session, 'hotel_room_cancelled_occupant', target, ra, reason='removed',
+                                  booker_name=ra.attendee.full_name if ra.attendee else '',
+                                  subject=f'You were removed from a {c.EVENT_NAME_AND_YEAR} hotel room')
             session.commit()
         raise HTTPRedirect(_room_url(
             ra.id, attendee_id,
@@ -1251,6 +1334,9 @@ class Root:
         if viewer in (ra.occupants or []):
             ra.occupants.remove(viewer)
             session.add(ra)
+            if ra.is_live:
+                email_room_change(session, 'hotel_room_occupant_left', ra.attendee, ra,
+                                   occupant_name=viewer.full_name, transferred=False)
             session.commit()
         raise HTTPRedirect(
             'rooms?message={}', 'You have left the room.')
@@ -2000,29 +2086,7 @@ class Root:
             raise HTTPRedirect('index?id={}&message={}', application.id,
                                "You cannot transfer group leadership at this time.")
 
-        leader_entry = application.to_dict()
-        defaults = LotteryApplication().to_dict()
-
-        # Room state is not copied here: it lives on `RoomAssignment` rows,
-        # which already carry `lottery_application_id` pointing at the
-        # leader's application.
-        for attr in ['earliest_checkin_date', 'latest_checkin_date', 'earliest_checkout_date', 'latest_checkout_date',
-                     'hotel_preference', 'room_type_preference', 'wants_ada', 'ada_requests',
-                     'room_opt_out', 'suite_type_preference', 'suite_terms_accepted', 'guarantee_policy_accepted',
-                     'room_group_name',
-                     'status', 'entry_type', 'current_step']:
-            setattr(new_leader, attr, leader_entry.get(attr))
-            setattr(application, attr, defaults.get(attr))
-
-        all_group_members = application.group_members + [application]
-        for member in all_group_members:
-            if member != new_leader:
-                member.parent_application_id = new_leader.id
-                session.add(member)
-
-        application.status = new_leader.status
-        application.entry_type = c.GROUP_ENTRY
-        new_leader.parent_application_id = None
+        all_group_members = _hand_over_group(session, application, new_leader)
         session.commit()
 
         for member in all_group_members:
@@ -2152,21 +2216,22 @@ class Root:
 
         room_group = application.parent_application
 
+        if room_group.status == c.PROCESSED or room_group.finalized:
+            application = _clear_application(application)
+        else:
+            application = _reset_group_member(application)
+
+        # Queued after the member is gone so the email's member count is right.
         if room_group.status in [c.COMPLETE, c.PROCESSED, c.AWARDED, c.SECURED]:
             EmailService.queue_email(
                 session, 'hotel_lottery_group_member_left', room_group,
                 subject=f'{application.attendee.first_name} has left your {c.EVENT_NAME} Lottery {c.HOTEL_LOTTERY_GROUP_TERM}',
                 data={'member_name': application.attendee.full_name})
 
-        if room_group.status == c.PROCESSED or room_group.finalized:
-            application = _clear_application(application)
-        else:
-            application = _reset_group_member(application)
-
         if application.status == c.WITHDRAWN:
             raise HTTPRedirect('{}message={}'.format(_return_link(application.attendee.id),
-                               f'You have left the {c.HOTEL_LOTTERY_GROUP_TERM.lower()} \
-                                "{room_group.room_group_name}" and been removed from the hotel lottery.'))
+                               f'You have left the {c.HOTEL_LOTTERY_GROUP_TERM.lower()} '
+                               f'"{room_group.room_group_name}" and been removed from the hotel lottery.'))
         raise HTTPRedirect('index?id={}&message={}&confirm={}&action={}',
                            application.id,
                            f'Successfully left the {c.HOTEL_LOTTERY_GROUP_TERM.lower()} "{room_group.room_group_name}".',
@@ -2250,6 +2315,7 @@ class Root:
                 message = f"Please check the box to confirm you want to cancel your {room_type}."
             else:
                 for room in session.query(RoomAssignment).filter(RoomAssignment.id.in_(cancelled_ids)):
+                    room.cancelled_by_name = ra.attendee.full_name if ra.attendee else ''
                     room.status = c.CANCELLED
                     session.add(room)
                 if ends_entry:

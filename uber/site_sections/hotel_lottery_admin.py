@@ -1074,6 +1074,11 @@ class Root:
             dt = (localized_now() + timedelta(hours=c.HOTEL_LOTTERY_GUARANTEE_HOURS)).strftime('%Y-%m-%d')
             run_deadline_date = datetime.strptime(dt + ' 23:59', '%Y-%m-%d %H:%M').date()
 
+        # Release the run first so the award emails rendered on save see the rooms.
+        lottery_run.status = c.LOTTERY_AWARDED
+        lottery_run.awarded_at = datetime.now(UTC)
+        session.flush()
+
         for app in applications:
             app.status = c.AWARDED
             session.add(app)
@@ -1096,8 +1101,6 @@ class Root:
                 if occupant.id not in current:
                     ra.occupants.remove(occupant)
 
-        lottery_run.status = c.LOTTERY_AWARDED
-        lottery_run.awarded_at = datetime.now(UTC)
         session.commit()
         raise HTTPRedirect('lottery_run_detail?id={}&message={}', id,
                            f"{len(applications)} entries awarded.")
@@ -2160,8 +2163,9 @@ class Root:
                       + (record.unmatched_count or 0))
         # Files above the storage cap keep only a slice in JSONB; anything
         # a filter or a later page might need comes from the file on disk.
+        # Stored rows past the cap are hand matches, out of file order.
         if len(rows) < total_rows and (
-                filter != 'all' or page_num * page_size > len(rows)):
+                filter != 'all' or page_num * page_size > min(len(rows), mapping.STORED_ROW_CAP)):
             rows = mapping.full_parsed_rows(session, record)
 
         assignment_ids = {aid for row in rows for aid in row.get('assignment_ids', [])}
@@ -4256,11 +4260,13 @@ class Root:
                 str(pb.inventory_id), []).append(str(pb.partition_id))
 
         from uber.hotel import physical as hotel_physical
+        from uber.hotel.assignment_log import assignment_audit_log
         map_hotel = ra.inventory.hotel if ra.inventory else None
         if map_hotel and not map_hotel.map_svg:
             map_hotel = None
         return {
             'assignment': ra,
+            'audit_log': assignment_audit_log(session, ra),
             'partitions': picker['partitions'],
             'inventory_blocks': picker['inventory_blocks'],
             'inventory_partitions_map': inventory_partitions_map,

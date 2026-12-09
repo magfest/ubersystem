@@ -187,18 +187,20 @@
     <div>
         {% if application.entry_type == c.GROUP_ENTRY and app_editable %}
         <form method="post" action="{% if application.parent_application %}leave_group{% else %}withdraw_entry{% endif %}"
+              {% set _keeps_entry = application.guarantee_policy_accepted and application.parent_application %}
               {{ room_macros.confirm_attrs(
-                    'Leave ' ~ c.HOTEL_LOTTERY_GROUP_TERM ~ '?',
-                    "<p>This will remove you from the group's lottery entry.</p>"
+                    ('Leave ' ~ c.HOTEL_LOTTERY_GROUP_TERM ~ '?') if _keeps_entry else 'Withdraw From Hotel Lottery?',
+                    "<p>This will remove you from your " ~ c.HOTEL_LOTTERY_GROUP_TERM|lower ~ "'s lottery entry. "
+                    ~ "The rest of the group keeps its entry.</p>"
                     ~ '<p>The group leader will be notified via email. You will '
                     ~ ('be reverted to the lottery entry you had before joining the group'
-                       if application.guarantee_policy_accepted
+                       if _keeps_entry
                        else 'be withdrawn from the hotel lottery')
                     ~ '.</p><p>Are you sure?</p>',
-                    'Yes, Leave Group') }}>
+                    'Yes, Leave Group' if _keeps_entry else 'Yes, Withdraw') }}>
             <input type="hidden" name="id" value="{{ application.id }}">
             {{ csrf_token() }}
-            {% if application.guarantee_policy_accepted and application.parent_application %}
+            {% if _keeps_entry %}
             <button class="btn btn-warning">Leave Group</button>
             {% else %}
             <button class="btn btn-danger">Withdraw From Hotel Lottery</button>

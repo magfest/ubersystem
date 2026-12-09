@@ -26,7 +26,7 @@ def test_occupant_of_a_live_room_cannot_transfer(session):
 
     assert not occupant.is_inherently_transferable
     assert not occupant.is_transferable
-    assert 'cancel or leave your hotel room' in occupant.transferable_actions
+    assert 'leave your hotel room' in occupant.transferable_actions
 
 
 def test_occupant_of_a_locked_room_is_sent_to_the_hotel_team(session, monkeypatch):

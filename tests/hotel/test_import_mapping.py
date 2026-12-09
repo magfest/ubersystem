@@ -835,6 +835,11 @@ def test_an_unmatched_row_can_be_matched_and_rematched_by_hand(session, no_cherr
     assert record.parsed_rows[2]['assignment_ids'] == [str(right.id)]
     assert (record.matched_count, record.unmatched_count) == (1, 3)
 
+    # The match has to survive a reload, which is what the review page shows.
+    session.expire(record)
+    assert record.parsed_rows[2]['status'] == 'matched'
+    assert record.parsed_rows[2]['assignment_ids'] == [str(right.id)]
+
     assert not mapping.assign_row(session, record, 99, right)
 
 
@@ -891,3 +896,55 @@ def test_matching_a_roommate_row_by_hand_also_protects_the_leader(session, no_ch
     session.flush()
     assert mapping.assign_row(session, record, 0, ra)
     assert record.parsed_rows[0]['via'] == 'roommate'
+
+
+def test_a_hand_match_past_the_storage_cap_survives_a_reread(session, no_cherrypy_session,
+                                                              tmp_path, monkeypatch):
+    from uber.models.hotel import HotelImportFile
+
+    hotel = make_hotel(session)
+    right = _named_booking(session, 'Atall', 'Nobodie', hotel=hotel)
+    session.flush()
+
+    template = mapping.draft_template(ROOMING_LIST_SPEC)
+    monkeypatch.setattr(mapping, 'detect_upload_template', lambda *args, **kwargs: template)
+    upload = tmp_path / 'list.csv'
+    upload.write_bytes(ROOMING_LIST if isinstance(ROOMING_LIST, bytes) else ROOMING_LIST.encode())
+
+    rows, _error = mapping.build_rows(session, ROOMING_LIST, 'list.csv', template,
+                                      hotel_id=str(hotel.id))
+    # Only the first two rows are stored, as if the file were over the cap.
+    record = HotelImportFile(hotel_id=hotel.id, filename='list.csv', filepath=str(upload),
+                             parsed_rows=rows[:2], unmatched_count=4)
+    session.add(record)
+    session.flush()
+
+    assert mapping.assign_row(session, record, 3, right)
+    session.flush()
+    session.expire(record)
+
+    reread = mapping.full_parsed_rows(session, record)
+    assert [r['index'] for r in reread] == [0, 1, 2, 3]
+    assert reread[3]['status'] == 'matched'
+    assert reread[3]['assignment_ids'] == [str(right.id)]
+
+
+def test_review_pages_past_the_cap_follow_file_order(session, no_cherrypy_session, monkeypatch):
+    import inspect
+    from uber.hotel.imports import _store_file
+    from uber.site_sections import hotel_lottery_admin
+
+    monkeypatch.setattr(mapping, 'STORED_ROW_CAP', 2)
+    raw = _room_list_csv([{'email': f'row{i}@example.com'} for i in range(120)])
+    record = _store_file(session, raw, 'big.csv', 'text/csv', None, 'admin', 'T')
+    mapping.prepare_import_review(session, record, raw, 'big.csv')
+    full = mapping.full_parsed_rows(session, record)
+    # The capped slice plus 60 rows matched by hand from past the cap.
+    record.parsed_rows = full[:2] + full[60:120]
+    session.flush()
+
+    review = lambda page: inspect.unwrap(hotel_lottery_admin.Root.review_import)(  # noqa: E731
+        hotel_lottery_admin.Root(), session, id=record.id, page=str(page))
+
+    assert [r['index'] for r in review(1)['rows']] == list(range(50))
+    assert [r['index'] for r in review(2)['rows']] == list(range(50, 100))

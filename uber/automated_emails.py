@@ -1325,6 +1325,21 @@ AutomatedEmailFixture(
     'hotel_room_leader_changed',
     sender=c.HOTEL_LOTTERY_EMAIL,
 )
+# Queued on the attendee, who may have no lottery entry of their own.
+AutomatedEmailFixture(
+    Attendee,
+    f'Your {c.EVENT_NAME_AND_YEAR} hotel room was cancelled',
+    'hotel/room_cancelled_occupant.html', None,
+    'hotel_room_cancelled_occupant',
+    sender=c.HOTEL_LOTTERY_EMAIL,
+)
+AutomatedEmailFixture(
+    Attendee,
+    f'A roommate left your {c.EVENT_NAME_AND_YEAR} hotel room',
+    'hotel/room_occupant_left.html', None,
+    'hotel_room_occupant_left',
+    sender=c.HOTEL_LOTTERY_EMAIL,
+)
 HotelLotteryEmailFixture(
     f'{c.EVENT_NAME_AND_YEAR} Hotel Reservation Updated',
     'hotel/confirmation_updated.html', None,

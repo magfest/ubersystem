@@ -138,7 +138,7 @@ def test_badge_transfer_refused_while_entry_holds_a_live_room(session, post_requ
     ra = make_assignment(session, old, status=status, lottery_application_id=app.id)
     session.flush()
 
-    assert 'not%20transferable' in _transfer(session, monkeypatch, old)
+    assert 'Before%20you%20can%20transfer' in _transfer(session, monkeypatch, old)
     session.refresh(old)
     session.refresh(ra)
     assert old.badge_status == c.COMPLETED_STATUS
