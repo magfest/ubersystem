@@ -2086,6 +2086,9 @@ class HotelExportLog(MagModel, table=True):
     filepath: str = ''
     size: int = 0
 
+    # Ids of the rooms the file listed; None until read from the file.
+    assignment_ids: list | None = Field(sa_type=JSONB(none_as_null=True), default=None, nullable=True)
+
 
 class HotelImportFile(MagModel, table=True):
     """A raw confirmation/cancellation file uploaded for a hotel.

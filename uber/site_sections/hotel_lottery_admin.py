@@ -4256,11 +4256,13 @@ class Root:
                 str(pb.inventory_id), []).append(str(pb.partition_id))
 
         from uber.hotel import physical as hotel_physical
+        from uber.hotel.assignment_log import assignment_audit_log
         map_hotel = ra.inventory.hotel if ra.inventory else None
         if map_hotel and not map_hotel.map_svg:
             map_hotel = None
         return {
             'assignment': ra,
+            'audit_log': assignment_audit_log(session, ra),
             'partitions': picker['partitions'],
             'inventory_blocks': picker['inventory_blocks'],
             'inventory_partitions_map': inventory_partitions_map,
