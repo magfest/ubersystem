@@ -2297,3 +2297,19 @@ def _ra_after_delete_demote_app(mapper, connection, target):
         return
     _demote_app_if_no_live_rooms(connection, target.lottery_application_id,
                                  exclude_id=target.id)
+
+
+@_sa_event.listens_for(LotteryApplication, 'before_delete')
+def _app_before_delete_release_links(mapper, connection, target):
+    # Neither FK has an ON DELETE rule, so these rows would block the delete.
+    apps = LotteryApplication.__table__
+    rooms = RoomAssignment.__table__
+    connection.execute(
+        sa.update(apps)
+        .where(apps.c.invited_by_id == target.id)
+        .where(apps.c.invite_status == c.INVITE_PENDING)
+        .values(invite_status=c.INVITE_CANCELLED, invite_token=''))
+    connection.execute(
+        sa.update(apps).where(apps.c.invited_by_id == target.id).values(invited_by_id=None))
+    connection.execute(
+        sa.update(rooms).where(rooms.c.lottery_application_id == target.id).values(lottery_application_id=None))

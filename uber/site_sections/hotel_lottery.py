@@ -610,6 +610,81 @@ def delete_transferred_entry(session, application):
     session.delete(application)
 
 
+def _hand_over_group(session, application, new_leader):
+    """Make `new_leader` the head of `application`'s group; the old leader
+    becomes a member. Returns every application in the group."""
+    leader_entry = application.to_dict()
+    defaults = LotteryApplication().to_dict()
+
+    # Room state is not copied here: it lives on `RoomAssignment` rows,
+    # which already carry `lottery_application_id` pointing at the
+    # leader's application.
+    for attr in ['earliest_checkin_date', 'latest_checkin_date', 'earliest_checkout_date', 'latest_checkout_date',
+                 'hotel_preference', 'room_type_preference', 'wants_ada', 'ada_requests',
+                 'room_opt_out', 'suite_type_preference', 'suite_terms_accepted', 'guarantee_policy_accepted',
+                 'room_group_name',
+                 'status', 'entry_type', 'current_step']:
+        setattr(new_leader, attr, leader_entry.get(attr))
+        setattr(application, attr, defaults.get(attr))
+
+    all_group_members = application.group_members + [application]
+    for member in all_group_members:
+        if member != new_leader:
+            member.parent_application_id = new_leader.id
+            session.add(member)
+
+    application.status = new_leader.status
+    application.entry_type = c.GROUP_ENTRY
+    new_leader.parent_application_id = None
+    return all_group_members
+
+
+def release_badge_from_hotel(session, attendee):
+    """Drop a badge's hotel ties when it is transferred away: it leaves every
+    live room it sleeps in and its lottery entry is deleted. A group passes to
+    whoever now leads the entry's room, or is disbanded."""
+    for ra in list(attendee.occupied_rooms):
+        if ra.is_live:
+            ra.occupants.remove(attendee)
+            session.add(ra)
+
+    # A pending award the attendee never saw goes with them.
+    for ra in list(attendee.active_room_assignments):
+        if not ra.is_released:
+            session.delete(ra)
+
+    app = attendee.lottery_application
+    if not app:
+        return
+
+    handed_off = [ra for ra in session.query(RoomAssignment).filter_by(lottery_application_id=app.id)
+                  if ra.is_live and ra.attendee_id != attendee.id]
+    heirs = {ra.id: ra.attendee.lottery_application for ra in handed_off if ra.attendee}
+    members = list(app.group_members)
+    heir = next((entry for entry in heirs.values() if entry in members), None)
+    if heir:
+        for member in _hand_over_group(session, app, heir):
+            if member != app:
+                EmailService.queue_email(
+                    session, 'group_lottery_leader_changed', member,
+                    subject=f'{c.EVENT_NAME} Lottery {c.HOTEL_LOTTERY_GROUP_TERM} Leader Changed',
+                    data={'old_leader': app, 'old_leader_name': app.group_leader_name,
+                          'new_leader': heir, 'new_leader_name': heir.group_leader_name})
+    elif members:
+        _disband_room_group(session, app, commit=False)
+
+    for ra in handed_off:
+        entry = heir or heirs.get(ra.id)
+        ra.lottery_application_id = entry.id if entry else None
+        session.add(ra)
+    session.flush()
+    for entry in {e.id: e for e in [heir, *heirs.values()] if e}.values():
+        entry.sync_award_status(session)
+    # Stale after the re-parenting above; a delete would null the members' new parent.
+    session.expire(app, ['group_members'])
+    delete_transferred_entry(session, app)
+
+
 def _reset_group_member(application):
     if application.guarantee_policy_accepted and not application.finalized and c.REVERT_DISBANDED_GROUP_MEMBERS:
         if application.suite_type_preference:
@@ -2000,29 +2075,7 @@ class Root:
             raise HTTPRedirect('index?id={}&message={}', application.id,
                                "You cannot transfer group leadership at this time.")
 
-        leader_entry = application.to_dict()
-        defaults = LotteryApplication().to_dict()
-
-        # Room state is not copied here: it lives on `RoomAssignment` rows,
-        # which already carry `lottery_application_id` pointing at the
-        # leader's application.
-        for attr in ['earliest_checkin_date', 'latest_checkin_date', 'earliest_checkout_date', 'latest_checkout_date',
-                     'hotel_preference', 'room_type_preference', 'wants_ada', 'ada_requests',
-                     'room_opt_out', 'suite_type_preference', 'suite_terms_accepted', 'guarantee_policy_accepted',
-                     'room_group_name',
-                     'status', 'entry_type', 'current_step']:
-            setattr(new_leader, attr, leader_entry.get(attr))
-            setattr(application, attr, defaults.get(attr))
-
-        all_group_members = application.group_members + [application]
-        for member in all_group_members:
-            if member != new_leader:
-                member.parent_application_id = new_leader.id
-                session.add(member)
-
-        application.status = new_leader.status
-        application.entry_type = c.GROUP_ENTRY
-        new_leader.parent_application_id = None
+        all_group_members = _hand_over_group(session, application, new_leader)
         session.commit()
 
         for member in all_group_members:

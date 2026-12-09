@@ -1883,12 +1883,11 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         from uber.custom_tags import email_only
         can_do = []
 
-        if self.lottery_application and self.lottery_application.status in [c.COMPLETE, c.NEEDS_CONFIRMATION]:
-            can_do.append("withdraw your hotel lottery entry")
-        if any(ra.changes_locked for ra in self.live_released_rooms):
+        can_do.extend(dict.fromkeys(action for _, action in self.hotel_transfer_blockers if action))
+        if any(ra.changes_locked for ra in self.shared_hotel_rooms):
             can_do.append(f"contact {email_only(c.HOTEL_LOTTERY_EMAIL)} to be removed from your hotel room")
-        elif self.room_assignments or self.live_released_rooms:
-            can_do.append("cancel or leave your hotel room")
+        elif self.shared_hotel_rooms:
+            can_do.append("leave your hotel room")
         if self.art_show_application and self.art_show_application.is_valid:
             can_do.append(f"contact {email_only(c.ART_SHOW_EMAIL)} to cancel your art show application")
         if self.marketplace_application and self.marketplace_application.is_valid:
@@ -1907,8 +1906,86 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         return self.transferable != c.CANNOT_TRANSFER and (self.is_inherently_transferable or self.transferable == c.CAN_TRANSFER)
 
     @property
-    def cannot_transfer_reason(self):
-        # Admins cannot override transferability if the attendee matches any of these conditions
+    def hotel_transfer_blockers(self):
+        """(reason, action) for each hotel tie the attendee must clear before
+        transferring; action is None when they cannot clear it themselves."""
+        blockers = []
+        app = self.lottery_application
+        # An awarded entry only blocks through the live rooms its attendee still leads.
+        if app and app.status in self.dq_lottery_statuses and app.status not in [c.AWARDED, c.SECURED]:
+            blockers.append((
+                f"they have a {app.status_label.lower()} hotel lottery application",
+                "withdraw your hotel lottery entry" if app.status in [c.COMPLETE, c.NEEDS_CONFIRMATION] else None))
+        for ra in self.active_room_assignments:
+            # A pending lottery award is secret, and its entry already blocks until withdrawn.
+            if ra.parent_assignment_id or not ra.is_released:
+                continue
+            if ra.staff_managed:
+                action = "ask your department to release your staff crash space"
+            elif ra.changes_locked:
+                hotel = ra.inventory.hotel.name if ra.inventory and ra.inventory.hotel else "your hotel"
+                action = f"contact {hotel} to cancel your hotel room"
+            elif ra.leader_change_blocked:
+                action = "cancel your hotel room"
+            else:
+                action = "make a roommate the room leader or cancel your hotel room"
+            blockers.append(("they are the leader of a hotel room", action))
+        return blockers
+
+    @property
+    def shared_hotel_rooms(self):
+        """Live rooms this attendee sleeps in but did not book."""
+        return [ra for ra in self.live_released_rooms if ra.attendee_id != self.id]
+
+    @property
+    def hotel_transfer_losses(self):
+        """What a transfer takes away that the attendee was not made to give up first."""
+        losses = [f"Your place in {ra.attendee.full_name}'s hotel room. They keep the room."
+                  for ra in self.shared_hotel_rooms if ra.attendee]
+        app = self.lottery_application
+        if app and app.status in [c.COMPLETE, c.NEEDS_CONFIRMATION, c.PROCESSED]:
+            if app.room_group_name and app.group_members:
+                losses.append(f"Your hotel lottery entry and your {c.HOTEL_LOTTERY_GROUP_TERM.lower()}, "
+                              f"which is disbanded.")
+            else:
+                losses.append("Your hotel lottery entry.")
+        return losses
+
+    @property
+    def transfer_needs_action(self):
+        """The attendee can make this badge transferable themselves."""
+        return bool(self.transferable_actions) and not self.permanent_transfer_blocks
+
+    @property
+    def transfer_action_links(self):
+        """(label, url) for the hotel pages where transferable_actions are carried out."""
+        links = []
+        app = self.lottery_application
+        if app and app.status in self.dq_lottery_statuses and app.status not in [c.AWARDED, c.SECURED]:
+            links.append(("Go to Hotel Lottery", f"../hotel_lottery/index?attendee_id={self.id}"))
+        if self.live_released_rooms:
+            links.append(("Go to Hotel Rooms", f"../hotel_lottery/rooms?attendee_id={self.id}"))
+        return links
+
+    @property
+    def transfer_action_notes(self):
+        """Who else is affected by carrying out transferable_actions."""
+        notes = []
+        app = self.lottery_application
+        group = c.HOTEL_LOTTERY_GROUP_TERM.lower()
+        if app and app.status in self.dq_lottery_statuses and app.status not in [c.AWARDED, c.SECURED] \
+                and app.room_group_name and app.group_members:
+            notes.append(f"You lead a {group}. Withdrawing your entry disbands it and removes its members from "
+                         f"the lottery. To keep their entry, make another member the {group} leader first.")
+        for ra in self.live_released_rooms:
+            others = [a.full_name for a in ra.occupants if a.id != self.id]
+            if ra.attendee_id == self.id and others:
+                notes.append(f"Cancelling your hotel room cancels it for everyone staying in it "
+                             f"({readable_join(others)}).")
+        return notes
+
+    @property
+    def permanent_transfer_blocks(self):
         reasons = []
         if self.admin_account:
             reasons.append("they have an admin account")
@@ -1918,13 +1995,14 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
             reasons.append("they are a department head, checklist admin, \
                            or point of contact for the following departments: {}".format(
                                readable_join(self.get_labels_for_memberships('dept_memberships_with_role'))))
-        if self.lottery_application and self.lottery_application.status in self.dq_lottery_statuses:
-            reasons.append(f"they have a {self.lottery_application.status_label.lower()} hotel lottery application")
-        if self.room_assignments:
-            reasons.append("they have a hotel room assignment")
         if self.waitlist_signup:
             reasons.append("their badge was bought from the badge waitlist")
         return reasons
+
+    @property
+    def cannot_transfer_reason(self):
+        # Admins cannot override transferability if the attendee matches any of these conditions
+        return self.permanent_transfer_blocks + list(dict.fromkeys(r for r, _ in self.hotel_transfer_blockers))
 
     @property
     def cannot_reassign_reason(self):

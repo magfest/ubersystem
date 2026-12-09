@@ -11,7 +11,7 @@ from uber.utils import localized_now
 
 from tests.hotel.factories import make_application, make_assignment, make_attendee, make_run
 
-HAND_OFF = "make a roommate the leader of your hotel room, or cancel it"
+HAND_OFF = "make a roommate the room leader or cancel your hotel room"
 
 
 def _actions(attendee):
@@ -69,14 +69,53 @@ def test_past_the_card_deadline_the_leader_must_cancel(session, no_cherrypy_sess
     assert _actions(attendee) == ["cancel your hotel room"]
 
 
-def test_an_unreleased_room_blocks_without_revealing_itself(session, no_cherrypy_session):
+def test_a_pending_award_blocks_only_through_its_entry(session, no_cherrypy_session):
     attendee = make_attendee(session)
     run = make_run(session, status=c.LOTTERY_PENDING)
-    make_assignment(session, attendee, lottery_run_id=run.id)
+    app = make_application(session, attendee, lottery_run_id=run.id)
+    make_assignment(session, attendee, lottery_run_id=run.id, lottery_application_id=app.id)
     session.flush()
 
-    assert _actions(attendee) == [None]
-    assert attendee.transferable_actions == []
+    assert _actions(attendee) == ["withdraw your hotel lottery entry"]
+
+    app.status = c.WITHDRAWN
+    session.flush()
+
+    assert attendee.hotel_transfer_blockers == []
+
+
+def test_transfer_drops_a_pending_award_the_attendee_never_saw(session, post_request, monkeypatch):
+    from uber.models.hotel import RoomAssignment
+
+    old = make_attendee(session)
+    run = make_run(session, status=c.LOTTERY_PENDING)
+    app = make_application(session, old, status=c.WITHDRAWN, lottery_run_id=run.id)
+    ra_id = make_assignment(session, old, lottery_run_id=run.id, lottery_application_id=app.id).id
+    session.flush()
+
+    assert 'Badge%20transferred' in _transfer(session, monkeypatch, old)
+    assert session.query(RoomAssignment).filter_by(id=ra_id).first() is None
+
+
+def test_a_roommate_is_told_to_leave_and_warned_if_staff_override_it(session, no_cherrypy_session):
+    booker = make_attendee(session, first='Room', last='Booker')
+    roommate = make_attendee(session)
+    ra = make_assignment(session, booker)
+    ra.occupants.append(roommate)
+    session.flush()
+
+    assert roommate.transferable_actions == ["leave your hotel room"]
+    assert roommate.hotel_transfer_losses == ["Your place in Room Booker's hotel room. They keep the room."]
+    assert booker.transfer_action_notes == [
+        f"Cancelling your hotel room cancels it for everyone staying in it ({roommate.full_name})."]
+
+
+def test_an_entry_in_a_closed_lottery_is_named_as_a_loss(session, no_cherrypy_session):
+    attendee = make_attendee(session)
+    make_application(session, attendee)
+    session.flush()
+
+    assert attendee.hotel_transfer_losses == ["Your hotel lottery entry."]
 
 
 def test_an_awarded_entry_stops_blocking_once_its_room_is_handed_off(session, no_cherrypy_session):
@@ -104,7 +143,7 @@ def test_transfer_refused_for_a_room_leader_even_when_forced_transferable(sessio
 
     result = _transfer(session, monkeypatch, old)
 
-    assert 'not%20transferable' in result and 'make%20a%20roommate' in result
+    assert 'Before%20you%20can%20transfer' in result and 'make%20a%20roommate' in result
     assert old.badge_status == c.COMPLETED_STATUS
     assert ra.attendee_id == old.id
 
