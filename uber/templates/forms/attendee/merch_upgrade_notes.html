@@ -1,0 +1,17 @@
+{# Notes for a paid attendee who picks a different merch pack. amount_extra comes from the Alpine scope in
+   badge_extras.html, so this must render inside it; outside, x-show cannot hide these lines. #}
+{% if c.ADDONS_ENABLED and not attendee.is_new and not attendee.is_unpaid and attendee.amount_extra %}
+{% set current_name = c.DONATION_TIERS.get(attendee.amount_extra, "current merch") %}
+<div class="mt-3 mb-2" x-show="amount_extra != {{ attendee.amount_extra }}">
+    {% for price, name in c.DONATION_TIERS.items() if price > attendee.amount_extra %}
+    {% if price in c.STANDALONE_DONATION_TIERS %}
+    <div x-show="amount_extra == {{ price }}">The {{ name }} replaces your {{ current_name }}.</div>
+    {% elif attendee.amount_extra in c.STANDALONE_DONATION_TIERS %}
+    <div x-show="amount_extra == {{ price }}">This replaces your {{ current_name }}. You will no longer receive the {{ current_name }} items.</div>
+    {% endif %}
+    {% endfor %}
+    {# Event plugins add lines here for their own add-ons. #}
+    {% block add_on_notes %}{% endblock %}
+    <div>Merch upgrades are final. Downgrades are not available.</div>
+</div>
+{% endif %}

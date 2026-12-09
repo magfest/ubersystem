@@ -24,14 +24,15 @@ from uber.config import c
 from uber.errors import CSRFException
 from uber.models import (AdminAccount, ApiToken, Attendee, AttendeeAccount, Attraction, AttractionFeature, AttractionEvent,
                          ArtShowApplication, ArtistMarketplaceApplication, BadgeInfo, Department, DeptMembership,
-                         DeptRole, Event, IndieJudge, IndieStudio, Job, Session, Shift, Group,
+                         DeptRole, Event, EventLocation, IndieJudge, IndieStudio, Job, Session, Shift, Group,
                          GuestGroup, LotteryApplication)
 from uber.models.hotel import (HotelExportLog, HotelRoomInventory, InventoryPartition, LotteryHotel,
                                RoomAssignment, room_assignment_occupant)
 from uber.hotel.queries import shared_room_eligible_query
 from uber.models.badge_printing import PrintJob
 from uber.serializer import serializer
-from uber.utils import check, check_csrf, normalize_email_legacy, normalize_newlines, is_listy
+from uber.utils import (check, check_csrf, normalize_email_legacy, normalize_newlines, is_listy,
+                        GuidebookUtils)
 
 log = logging.getLogger(__name__)
 
@@ -2032,6 +2033,78 @@ class ScheduleLookup:
                 }
                 for event in sorted(session.query(Event).all(), key=lambda e: [e.start_time, e.location_name])
             ]
+
+    def guidebook_events(self):
+        """
+        Returns every event with its Guidebook sync snapshot, plus all locations, for the Guidebook sync.
+        """
+        with Session() as session:
+            events = []
+            for event in session.query(Event).all():
+                synced = 'guidebook' in event.last_synced
+                events.append({
+                    'id': event.id,
+                    'current': event.guidebook_data,
+                    'approved': (event.last_synced.get('data') or {}).get('guidebook'),
+                    'synced_at': event.last_synced_dt('guidebook').isoformat() if synced else None,
+                    'start_utc': event.start_time.astimezone(pytz.UTC).isoformat(),
+                    'end_utc': event.end_time.astimezone(pytz.UTC).isoformat(),
+                    'location_id': event.event_location_id,
+                })
+            locations = [{
+                'id': location.id,
+                'name': location.name,
+                'room': location.room,
+                'schedule_name': location.schedule_name,
+            } for location in session.query(EventLocation).all()]
+            return {'events': events, 'locations': locations}
+
+    @api_auth('api_update')
+    def mark_guidebook_synced(self, id, expected):
+        """
+        Records `expected` as the synced Guidebook data for an event, only if the event still matches it.
+        """
+        with Session() as session:
+            # The row stays locked until commit so a concurrent edit cannot be overwritten by this snapshot.
+            event = session.query(Event).filter(Event.id == id).with_for_update(of=Event).first()
+            if not event:
+                return {'success': False, 'reason': 'not_found'}
+
+            # An edit between the sync's read and this write must stay on the Updates page.
+            if event.guidebook_data != expected:
+                return {'success': False, 'reason': 'changed'}
+
+            # Reassigning the top-level key first is what flags the MutableDict column as dirty.
+            event.update_last_synced('guidebook', str(datetime.now(pytz.UTC)))
+            if not event.last_synced.get('data'):
+                event.last_synced['data'] = {}
+            event.last_synced['data']['guidebook'] = expected
+            event.skip_last_updated = True
+            session.add(event)
+            session.commit()
+            return {'success': True}
+
+    def guidebook_list_items(self):
+        """
+        Returns every record that belongs on a Guidebook custom list, with its sync snapshot and image metadata.
+        """
+        with Session() as session:
+            return {'items': GuidebookUtils.guidebook_list_items(session)}
+
+    def guidebook_list_image(self, file_id):
+        """
+        Returns the base64 bytes of a current Guidebook list image, or not_found.
+        """
+        with Session() as session:
+            return GuidebookUtils.guidebook_list_image(session, file_id)
+
+    @api_auth('api_update')
+    def mark_guidebook_list_item_synced(self, category, id, expected):
+        """
+        Records `expected` as the synced data for a list record; refuses with changed, not_found, or image_pending.
+        """
+        with Session() as session:
+            return GuidebookUtils.mark_guidebook_list_item_synced(session, category, id, expected)
 
 
 @all_api_auth('api_read')

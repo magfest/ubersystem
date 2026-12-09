@@ -138,6 +138,7 @@ This is calculated by taking the Attendee badge type's stock and subtracting the
     </tr>
   </thead>
   <tbody>
+    {% set merch_opens = c.MERCH_TIER_OPENS %}
     {% for amount, count in counts.donation_tiers.items() %}
     <tr>
     <td>{{ c.DONATION_TIERS[amount] }} ({{ amount|format_currency }})</td>
@@ -145,7 +146,8 @@ This is calculated by taking the Attendee badge type's stock and subtracting the
     <td>{{ count }}</td>
     <td>
       {% if c.kickin_stock_matrix[amount] is not none %}{{ c.kickin_stock_matrix[amount]|int - count }}
-      {% else %}N/A{% endif %}{% if amount in c.LOCKED_ITEMS %} <em>(Locked)</em>{% endif %}
+      {% else %}N/A{% endif %}{% if amount in c.LOCKED_ITEMS %} <em>(Locked)</em>
+      {%- elif amount in merch_opens %} <em>(Opens {{ c.merch_opens_phrase(merch_opens[amount]) }})</em>{% endif %}
     </td>
     </tr>
     {% endfor %}

@@ -305,6 +305,18 @@ class IndieStudio(MagModel, table=True):
         return make_url(self.website)
 
     @property
+    def managing_accounts(self):
+        """Return the accounts that may open this studio's pages.
+
+        After the studio confirms, the accounts managing its group leader's badge join the applicant's account.
+        The group's checklist runs under the leader badge, and showcase/confirm often picks a developer other
+        than the applicant as leader.
+        """
+        accounts = [self.attendee_account] if self.attendee_account else []
+        leader = self.group.leader if self.group else None
+        return accounts + (leader.managers if leader else [])
+
+    @property
     def email(self):
         return [dev.email_to_address for dev in self.developers if dev.receives_emails]
 
@@ -470,6 +482,10 @@ class IndieGame(MagModel, ReviewMixin, table=True):
     @property
     def attendee_account(self):
         return self.studio.attendee_account if self.studio else None
+
+    @property
+    def managing_accounts(self):
+        return self.studio.managing_accounts if self.studio else []
 
     @property
     def email(self):
