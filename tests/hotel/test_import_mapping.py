@@ -948,3 +948,60 @@ def test_review_pages_past_the_cap_follow_file_order(session, no_cherrypy_sessio
 
     assert [r['index'] for r in review(1)['rows']] == list(range(50))
     assert [r['index'] for r in review(2)['rows']] == list(range(50, 100))
+
+
+# ---------------------------------------------------------------------------
+# our room ID
+# ---------------------------------------------------------------------------
+
+def test_our_room_id_picks_one_room_over_every_other_signal(session, no_cherrypy_session):
+    hotel = make_hotel(session)
+    ra = _booking(session, email='first@example.com', hotel=hotel)
+    other = _booking(session, email='second@example.com', hotel=hotel)
+    other.hotel_confirmation_number = 'ACK2'
+    session.flush()
+
+    mapped = {'match.assignment_id': f' {str(ra.id).upper()} ',
+              'attendee.email': 'second@example.com', 'assignment.hotel_confirmation_number': 'ACK2'}
+    found, status, via = mapping.match_row_detail(session, mapped, hotel_id=str(hotel.id))
+    assert (status, via, [r.id for r in found]) == ('matched', '', [ra.id])
+
+
+def test_an_unknown_room_id_falls_back_to_the_other_signals(session, no_cherrypy_session):
+    hotel = make_hotel(session)
+    ra = _booking(session, email='fallback@example.com', hotel=hotel)
+    elsewhere = _booking(session, email='elsewhere@example.com')
+
+    for room_id in ('not-a-room', str(elsewhere.id)):
+        mapped = {'match.assignment_id': room_id, 'attendee.email': 'fallback@example.com'}
+        found, status = mapping.match_row(session, mapped, hotel_id=str(hotel.id))
+        assert (status, [r.id for r in found]) == ('matched', [ra.id])
+
+
+def test_a_room_id_row_naming_a_roommate_keeps_guest_fields_off_the_leader(session, no_cherrypy_session):
+    hotel = make_hotel(session)
+    ra = _named_booking(session, 'Lee', 'Leader', hotel=hotel)
+    roommate = make_attendee(session)
+    roommate.first_name, roommate.last_name = 'Robin', 'Roomie'
+    session.refresh(ra)
+    ra.occupants.append(roommate)
+    session.flush()
+
+    mapped = {'match.assignment_id': str(ra.id),
+              'attendee.hotel_first_name': 'Robin', 'attendee.hotel_last_name': 'Roomie'}
+    assert mapping.match_row_detail(session, mapped)[2] == 'roommate'
+    mapped.update({'attendee.hotel_first_name': 'Lee', 'attendee.hotel_last_name': 'Leader'})
+    assert mapping.match_row_detail(session, mapped)[2] == ''
+
+
+def test_a_returned_export_is_read_by_room_id(session, no_cherrypy_session):
+    hotel = make_hotel(session)
+    ra = _booking(session, hotel=hotel)
+    template = mapping.detect_template(session, ['assignment_id', 'hotel_confirmation_number'])
+    assert template.name == 'Confirmation number list'
+
+    raw = f'assignment_id,hotel_confirmation_number\n{ra.id},HOTEL9\n'.encode()
+    rows, error = mapping.build_rows(session, raw, 'back.csv', template, hotel_id=str(hotel.id))
+    assert not error
+    assert (rows[0]['status'], rows[0]['assignment_ids']) == ('matched', [str(ra.id)])
+    assert rows[0]['mapped']['assignment.hotel_confirmation_number'] == 'HOTEL9'

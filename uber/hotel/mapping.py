@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 # booking a row refers to.
 TARGET_FIELDS = [
     {'key': 'match.ignore', 'label': 'Ignore this column', 'kind': 'text'},
+    {'key': 'match.assignment_id', 'label': 'Match on: our room ID', 'kind': 'text'},
     {'key': 'match.confirmation_num', 'label': 'Match on: our confirmation number', 'kind': 'text'},
     {'key': 'match.email', 'label': 'Match on: email', 'kind': 'text'},
     {'key': 'match.first_name', 'label': 'Match on: first name', 'kind': 'text'},
@@ -103,6 +104,7 @@ BUILTIN_CONFIRMATION_LIST = {
     'description': 'Our confirmation number with the hotel confirmation '
                    'and/or cancellation number.',
     'column_map': {
+        'assignment_id': 'match.assignment_id',
         'confirmation_num': 'match.confirmation_num',
         'hotel_confirmation_number': 'assignment.hotel_confirmation_number',
         'hotel_cancellation_number': 'assignment.cancellation_confirmation_number',
@@ -157,7 +159,7 @@ def detect_template(session, fieldnames, hotel=None, template_id=None):
 
     if _signature_overlap(signature, signature_for(BUILTIN_ROOM_LIST['column_map'])) >= 0.6:
         return builtin_template()
-    if 'confirmation_num' in fieldnames:
+    if 'confirmation_num' in fieldnames or 'assignment_id' in fieldnames:
         return _PlainTemplate(BUILTIN_CONFIRMATION_LIST)
     return None
 
@@ -415,6 +417,10 @@ class BookingIndex:
     def match(self, mapped):
         """(assignment ids, status, via) for one mapped row; see
         match_row_detail."""
+        room_id = (mapped.get('match.assignment_id') or '').strip().lower()
+        if room_id in self.check_in:
+            return [room_id], 'matched', self._via(room_id, mapped)
+
         our_number = mapped.get('match.confirmation_num', '').strip()
         if our_number and our_number in self.by_our_number:
             return list(self.by_our_number[our_number]), 'matched', ''
@@ -424,22 +430,9 @@ class BookingIndex:
         if exact:
             return list(exact), 'matched' if len(exact) == 1 else 'ambiguous', ''
 
-        email = (mapped.get('attendee.email') or mapped.get('match.email') or '').strip()
-        first = (mapped.get('attendee.hotel_first_name')
-                 or mapped.get('match.first_name') or '').strip()
-        last = (mapped.get('attendee.hotel_last_name')
-                or mapped.get('match.last_name') or '').strip()
-
         candidates, via = [], ''
         for roommates, (by_email, by_name) in enumerate(self.people):
-            if email:
-                candidates = by_email.get(email.casefold(), [])
-            if not candidates and first and last:
-                candidates = by_name.get((first.casefold(), last.casefold()), [])
-                # Hotels often append a middle name or initial to the first name.
-                if not candidates and ' ' in first:
-                    candidates = by_name.get(
-                        (first.split()[0].casefold(), last.casefold()), [])
+            candidates = _guest_matches(by_email, by_name, mapped)
             if candidates:
                 via = 'roommate' if roommates else ''
                 break
@@ -449,6 +442,14 @@ class BookingIndex:
 
         candidates = self._narrow(list(candidates), mapped)
         return candidates, 'matched' if len(candidates) == 1 else 'ambiguous', via
+
+    def _via(self, ra_id, mapped):
+        """'roommate' when the row's guest is one of the room's roommates
+        rather than its leader."""
+        for roommates, (by_email, by_name) in enumerate(self.people):
+            if ra_id in _guest_matches(by_email, by_name, mapped):
+                return 'roommate' if roommates else ''
+        return ''
 
     def _narrow(self, candidates, mapped):
         """Apply the weaker signals only while they leave something behind."""
@@ -463,6 +464,23 @@ class BookingIndex:
                           if self.check_in.get(i) == check_in] or candidates
 
         return candidates
+
+
+def _guest_matches(by_email, by_name, mapped):
+    """Room ids whose guest has the row's email, or failing that its name."""
+    email = (mapped.get('attendee.email') or mapped.get('match.email') or '').strip()
+    first = (mapped.get('attendee.hotel_first_name')
+             or mapped.get('match.first_name') or '').strip()
+    last = (mapped.get('attendee.hotel_last_name')
+            or mapped.get('match.last_name') or '').strip()
+
+    found = by_email.get(email.casefold(), []) if email else []
+    if not found and first and last:
+        found = by_name.get((first.casefold(), last.casefold()), [])
+        # Hotels often append a middle name or initial to the first name.
+        if not found and ' ' in first:
+            found = by_name.get((first.split()[0].casefold(), last.casefold()), [])
+    return found
 
 
 def _add(index, key, ra_id):
@@ -481,9 +499,9 @@ def match_row_detail(session, mapped, hotel_id=None):
 
     status is 'matched' for exactly one candidate, 'ambiguous' for several,
     and 'unmatched' for none. Precedence runs from the most reliable key
-    down: our own confirmation number identifies every room on its booking,
-    an acknowledgement number we already recorded identifies a booking
-    outright, then email, then name, each narrowed by room type and check-in
+    down: our room ID identifies that one room, our own confirmation number
+    identifies every room on its booking, an acknowledgement number we
+    already recorded identifies a booking outright, then email, then name, each narrowed by room type and check-in
     date when the row carries them. The room's leader is tried before its
     roommates; via is 'roommate' when only a roommate fit, so callers know
     the row's guest details are not the leader's.
