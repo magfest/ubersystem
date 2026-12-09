@@ -1074,6 +1074,11 @@ class Root:
             dt = (localized_now() + timedelta(hours=c.HOTEL_LOTTERY_GUARANTEE_HOURS)).strftime('%Y-%m-%d')
             run_deadline_date = datetime.strptime(dt + ' 23:59', '%Y-%m-%d %H:%M').date()
 
+        # Release the run first so the award emails rendered on save see the rooms.
+        lottery_run.status = c.LOTTERY_AWARDED
+        lottery_run.awarded_at = datetime.now(UTC)
+        session.flush()
+
         for app in applications:
             app.status = c.AWARDED
             session.add(app)
@@ -1096,8 +1101,6 @@ class Root:
                 if occupant.id not in current:
                     ra.occupants.remove(occupant)
 
-        lottery_run.status = c.LOTTERY_AWARDED
-        lottery_run.awarded_at = datetime.now(UTC)
         session.commit()
         raise HTTPRedirect('lottery_run_detail?id={}&message={}', id,
                            f"{len(applications)} entries awarded.")

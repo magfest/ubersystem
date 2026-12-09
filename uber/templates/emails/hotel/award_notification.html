@@ -16,7 +16,7 @@
 <p>
     Your {{ room_type }} is <strong>not</strong> confirmed until you{% if app.parent_application %}r {{ c.HOTEL_LOTTERY_GROUP_TERM|lower }} leader provides {% else %} provide {% endif %}a credit card guarantee.
 {% if not app.parent_application %}
-    <strong><span class="text-danger">Failure to provide a credit card by {{ app_or_parent.guarantee_deadline|datetime_local }} will result in your reservation being cancelled.</span></strong>
+    <strong><span class="text-danger">Failure to provide a credit card {% if app_or_parent.guarantee_deadline %}by {{ app_or_parent.guarantee_deadline|datetime_local }}{% else %}before the deadline shown on your Hotel Rooms page{% endif %} will result in your reservation being cancelled.</span></strong>
 </p>
 <p>
     You can <a href="{{ c.URL_BASE }}/hotel_lottery/confirm?id={{ app.id }}" target="_blank">confirm your reservation here</a>.
