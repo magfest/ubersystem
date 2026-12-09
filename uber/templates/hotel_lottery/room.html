@@ -63,7 +63,10 @@
   <div>
     <strong>This booking has been transferred to the hotel's system.</strong>
     The information shown here may not reflect the realtime state of
-    your reservation. For changes, please contact the hotel directly.
+    your reservation. To change or cancel it, please contact
+    {{ ra.inventory.hotel.name if ra.inventory and ra.inventory.hotel else 'the hotel' }} directly{% if ra.hotel_confirmation_number %}
+    and quote confirmation number <strong>{{ ra.hotel_confirmation_number }}</strong>{% endif %}.
+    Cancelling the reservation cancels it for everyone staying in the room.
   </div>
 </div>
 {% elif ra.export_locked and not inactive %}
@@ -399,7 +402,7 @@
               {% endif %}
               {% elif occ.id == viewer.id %}
                 <form method="post" action="leave_room" class="d-inline"
-                      onsubmit="return confirm('Leave this room?');">
+                      onsubmit="return confirm('Leave this room? You will lose your place in it and will need a new invite to rejoin. The room leader keeps the room.');">
                   {{ csrf_token() }}
                   <input type="hidden" name="assignment_id" value="{{ ra.id }}" />
                   <input type="hidden" name="attendee_id" value="{{ viewer.id }}" />
