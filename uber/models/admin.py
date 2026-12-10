@@ -9,7 +9,7 @@ from sqlalchemy.schema import ForeignKey, Table, UniqueConstraint, Index
 from sqlalchemy.types import Boolean, Date, Integer
 from typing import ClassVar
 
-from uber.config import c
+from uber.config import c, threadlocal
 from uber.decorators import presave_adjustment, classproperty
 from uber.models.types import (default_relationship as relationship, utcnow,
                                DefaultColumn as Column, DefaultField as Field, DefaultRelationship as Relationship)
@@ -139,17 +139,34 @@ class AdminAccount(MagModel, table=True):
             return None
 
     @staticmethod
+    def _load_access_sets(id):
+        from uber.models import Session
+        with Session() as session:
+            groups = session.query(AccessGroup).join(
+                admin_access_group, admin_access_group.c.access_group_id == AccessGroup.id).filter(
+                admin_access_group.c.admin_account_id == id).all()
+            groups = [group for group in groups if group.is_valid]
+            write = {key for group in groups for key in group.access}
+            read = {key for group in groups for key in group.read_only_access}
+            full = {key for group in groups for key, val in group.access.items() if int(val) == AccessGroup.FULL}
+            return {'write': write, 'read_or_write': read | write, 'full': full}
+
+    @staticmethod
     def get_access_set(id=None, include_read_only=False, full=False):
         try:
-            from uber.models import Session
-            with Session() as session:
-                id = id or cherrypy.session.get('account_id', getattr(cherrypy.request, 'admin_account', None))
-                account = session.admin_account(id)
-                if full:
-                    return account.full_access_set
-                if include_read_only:
-                    return account.read_or_write_access_set
-                return account.write_access_set
+            if id:
+                sets = AdminAccount._load_access_sets(id)
+            else:
+                id = cherrypy.session.get('account_id', getattr(cherrypy.request, 'admin_account', None))
+                if not id:
+                    return set()
+                # Keyed by account so a login partway through a request can't reuse the previous answer
+                key = f'access_sets.{id}'
+                sets = threadlocal.get(key)
+                if sets is None:
+                    sets = AdminAccount._load_access_sets(id)
+                    threadlocal.set(key, sets)
+            return set(sets['full' if full else 'read_or_write' if include_read_only else 'write'])
         except Exception:
             return set()
 
