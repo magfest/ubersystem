@@ -130,7 +130,8 @@ def _collapse_exports(events):
 
 
 def assignment_audit_log(session, ra):
-    """Everything recorded about one room, newest first."""
+    """Everything recorded about one room, newest first. Needs only its id,
+    so works for a room that no longer exists."""
     changes = _change_events(session, ra)
     changed_by = {e['import_file'].id for e in changes if e['import_file']}
     events = changes + _export_events(session, ra) + _import_events(session, ra, changed_by)

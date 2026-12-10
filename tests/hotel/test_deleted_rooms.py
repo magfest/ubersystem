@@ -127,16 +127,11 @@ def test_a_gone_room_is_matched_by_its_id_or_numbers(session, monkeypatch, no_ch
         assert (found, status) == ([], 'deleted')
         assert mapping.BookingIndex(session, hotel_id=str(hotel.id)).match(mapped)[0] == [room_id]
 
-    # Another hotel was never sent it.
-    assert mapping.match_row(session, {'match.assignment_id': room_id}, hotel_id=str(make_hotel(session).id))[1] \
+    # Another hotel was never sent it, so only the room ID finds it.
+    other = str(make_hotel(session).id)
+    assert mapping.match_row(session, {'match.assignment_id': room_id}, hotel_id=other)[1] == 'deleted'
+    assert mapping.match_row(session, {'assignment.hotel_confirmation_number': '74990460'}, hotel_id=other)[1] \
         == 'unmatched'
-
-
-def test_a_room_never_sent_is_not_matched_once_deleted(session, no_cherrypy_session):
-    hotel, ra = _room(session, hotel_confirmation_number='74990460')
-    room_id = _delete(session, ra)
-
-    assert mapping.match_row(session, {'match.assignment_id': room_id}, hotel_id=str(hotel.id))[1] == 'unmatched'
 
 
 def test_a_live_room_with_the_number_wins_over_a_gone_one(session, monkeypatch, no_cherrypy_session):
@@ -187,3 +182,82 @@ def test_rooms_gone_without_a_hotel_number_are_listed(session, monkeypatch, no_c
     listed = [(g.assignment_id, g.last_export.id) for g in unconfirmed_gone_rooms(session)
               if g.hotel_id == str(hotel.id)]
     assert listed == [(room_id, last.id)]
+
+
+# ---------------------------------------------------------------------------
+# room IDs the hotel was never sent
+# ---------------------------------------------------------------------------
+
+def _review(session, hotel, csv_text):
+    from uber.hotel.imports import _store_file
+    from uber.site_sections import hotel_lottery_admin
+
+    raw = csv_text.encode()
+    record = _store_file(session, raw, 'back.csv', 'text/csv', hotel, 'admin', 'T')
+    mapping.prepare_import_review(session, record, raw, 'back.csv')
+    session.flush()
+    return inspect.unwrap(hotel_lottery_admin.Root.review_import)(
+        hotel_lottery_admin.Root(), session, id=record.id)['rows']
+
+
+def test_a_tracked_deletion_the_hotel_was_never_sent_is_matched_by_room_id(session, no_cherrypy_session):
+    when = datetime.now(UTC) - timedelta(days=1)
+    hotel, ra = _room(session, hotel_confirmation_number='74990460')
+    _, other = _room(session, hotel=hotel)
+    room_id = _delete(session, ra, when)
+
+    # The room ID wins over another room's email.
+    found, status = mapping.match_row(session, {'match.assignment_id': room_id.upper(),
+                                                'attendee.email': other.attendee.email}, hotel_id=str(hotel.id))
+    assert (found, status) == ([], 'deleted')
+
+    [row] = _review(session, hotel, f'assignment_id,hotel_confirmation_number\n{room_id},74990460\n')
+    [room] = row['deleted_rooms']
+    assert (room.assignment_id, room.last_export, room.removed_at, room.hotel_number) == \
+        (room_id, None, when, '74990460')
+    assert room.booking['legal_last_name'] == 'Lawhorn' and room.booking['check_in_date'] == '2027-01-07'
+    assert 'room_context' not in row
+
+
+def test_review_says_what_an_unknown_room_id_is(session, no_cherrypy_session):
+    hotel, ra = _room(session)
+    _, elsewhere = _room(session)
+    _, bulk_deleted = _room(session, hotel=hotel)
+    gone_id = str(bulk_deleted.id)
+    session.add(Tracking(model='RoomAssignment', fk_id=gone_id, who='T', which='RA', action=c.UPDATED,
+                         data="room_number='None -> '301''"))
+    session.query(RoomAssignment).filter_by(id=gone_id).delete(synchronize_session=False)
+    session.expunge(bulk_deleted)
+    session.flush()
+    nowhere = '00000000-0000-4000-8000-000000000000'
+
+    rows = _review(session, hotel, 'assignment_id,hotel_confirmation_number\n' + ''.join(
+        f'{room_id},H{i}\n' for i, room_id in enumerate((elsewhere.id, gone_id, nowhere, ra.id))))
+
+    assert [r['status'] for r in rows] == ['unmatched'] * 3 + ['matched']
+    assert rows[0]['room_context'] == ('room', elsewhere)
+    assert rows[1]['room_context'] == ('history', gone_id)
+    assert rows[2]['room_context'] == ('unknown', nowhere)
+    assert 'room_context' not in rows[3]
+
+
+def test_room_history_shows_what_is_left_of_a_deleted_room(session, no_cherrypy_session):
+    import pytest
+    from uber.errors import HTTPRedirect
+    from uber.site_sections import hotel_lottery_admin
+
+    history = lambda room_id: inspect.unwrap(hotel_lottery_admin.Root.room_history)(  # noqa: E731
+        hotel_lottery_admin.Root(), session, id=room_id)
+    hotel, ra = _room(session)
+    attendee = ra.attendee
+    _, live = _room(session)
+    room_id = _delete(session, ra)
+
+    page = history(room_id)
+    assert page['room'].assignment_id == room_id and page['attendee'] == attendee
+    assert page['audit_log'][0]['action'] == 'deleted'
+    for room_id, where in ((str(live.id), 'edit_room_assignment'), ('00000000-0000-4000-8000-000000000000', 'rooms'),
+                           ('nonsense', 'rooms')):
+        with pytest.raises(HTTPRedirect) as redirect:
+            history(room_id)
+        assert where in str(redirect.value)

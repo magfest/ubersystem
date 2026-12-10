@@ -2197,6 +2197,7 @@ class Root:
                 'mapped': row.get('mapped', {}),
                 'assignment': primary,
                 'candidates': [by_id[i] for i in ids if i in by_id],
+                'ids': ids,
                 'deleted_rooms': [deleted_by_id[i] for i in ids if i in deleted_by_id],
                 'diff': diff,
                 'changed': [d for d in diff if d['changed']],
@@ -2214,6 +2215,19 @@ class Root:
         page_count = max(1, (total + page_size - 1) // page_size)
         page_num = min(page_num, page_count)
         window = prepared[(page_num - 1) * page_size:page_num * page_size]
+
+        from uber.hotel.hotel_view import room_id_context, tracked_room
+        for row in window:
+            if row['status'] == 'deleted':
+                # Gone from a hotel never sent it: what its tracked deletion says.
+                found = {room.assignment_id for room in row['deleted_rooms']}
+                row['deleted_rooms'] += [room for room in (
+                    tracked_room(session, i) for i in row['ids'] if i not in found) if room]
+            room_id = row['mapped'].get('match.assignment_id')
+            context = room_id_context(session, room_id) if room_id else None
+            if context and row['status'] != 'deleted' and not (
+                    context[0] == 'room' and context[1] in row['candidates']):
+                row['room_context'] = context
 
         return {
             'record': record,
@@ -4253,6 +4267,32 @@ class Root:
     # editor for rooms in the context of an application; this page is
     # the canonical "edit this specific room" surface, reachable from
     # the cross-section Rooms list.
+
+    def room_history(self, session, id='', message=''):
+        """What is left of a room that no longer exists: its tracked
+        deletion, and its audit log of changes, exports and hotel files."""
+        from types import SimpleNamespace
+        from uuid import UUID
+        from uber.hotel.assignment_log import assignment_audit_log
+        from uber.hotel.hotel_view import tracked_room
+
+        try:
+            id = str(UUID(str(id).strip()))
+        except ValueError:
+            raise HTTPRedirect('rooms?message={}', 'Room not found.')
+        if session.get(RoomAssignment, id):
+            raise HTTPRedirect('edit_room_assignment?id={}', id)
+        room = tracked_room(session, id)
+        audit_log = assignment_audit_log(session, SimpleNamespace(id=id))
+        if not room and not audit_log:
+            raise HTTPRedirect('rooms?message={}', 'Nothing is recorded about that room.')
+        return {
+            'room_id': id,
+            'room': room,
+            'attendee': session.get(Attendee, room.attendee_id) if room and room.attendee_id else None,
+            'audit_log': audit_log,
+            'message': message,
+        }
 
     def edit_room_assignment(self, session, id, message=''):
         ra = session.query(RoomAssignment).get(id)

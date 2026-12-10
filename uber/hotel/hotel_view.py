@@ -27,7 +27,7 @@ class GoneRoom:
     """A room a hotel was sent that is no longer one of its rooms."""
 
     def __init__(self, assignment_id, hotel_id, booking, last_export, removed_at,
-                 inventory_id=None, hotel_number='', moved_to=None, removed_by=''):
+                 inventory_id=None, hotel_number='', moved_to=None, removed_by='', attendee_id=None):
         self.assignment_id = assignment_id
         self.hotel_id = hotel_id
         self.booking = booking  # As last sent, without the card token.
@@ -37,6 +37,7 @@ class GoneRoom:
         self.inventory_id = inventory_id  # Its block when deleted, if tracked.
         self.hotel_number = hotel_number or ''
         self.moved_to = moved_to  # The room, when it moved to another hotel.
+        self.attendee_id = attendee_id  # Its booker, when its deletion was tracked.
 
     @property
     def summary(self):
@@ -112,6 +113,47 @@ def _tracked_deletions(session, room_ids):
             snapshot = None
         found[str(fk_id)] = (when, who, snapshot if isinstance(snapshot, dict) else {})
     return found
+
+
+def tracked_room(session, room_id):
+    """A deleted room as its tracked deletion recorded it, whether or not any
+    hotel was sent it; None when no deletion of that id was tracked."""
+    try:
+        room_id = str(uuid.UUID(str(room_id).strip()))
+    except ValueError:
+        return None
+    deletion = _tracked_deletions(session, [room_id]).get(room_id)
+    if not deletion:
+        return None
+    when, who, snapshot = deletion
+    inv = session.get(HotelRoomInventory, snapshot['inventory_id']) if snapshot.get('inventory_id') else None
+    return GoneRoom(room_id, str(inv.hotel_id) if inv and inv.hotel_id else None,
+                    _from_snapshot(session, room_id, snapshot), None, when,
+                    inventory_id=snapshot.get('inventory_id'),
+                    hotel_number=snapshot.get('hotel_confirmation_number'), removed_by=who,
+                    attendee_id=snapshot.get('attendee_id'))
+
+
+def room_id_context(session, room_id):
+    """What we know of one of our room IDs: ('room', the room) while it
+    exists, ('history', id) when only its tracked changes or the exports that
+    listed it are left, ('unknown', id) for an ID we never had, or None for
+    something that is not a room ID."""
+    from uber.models.tracking import Tracking
+
+    try:
+        room_id = str(uuid.UUID(str(room_id).strip()))
+    except ValueError:
+        return None
+    room = session.get(RoomAssignment, room_id)
+    if room:
+        return 'room', room
+    tracked = session.query(Tracking.id).filter(Tracking.model == 'RoomAssignment', Tracking.fk_id == room_id)
+    listed = session.query(HotelExportLog.id).filter(HotelExportLog.export_type == 'room_export',
+                                                     HotelExportLog.assignment_ids.has_key(room_id))
+    if tracked.first() or listed.first():
+        return 'history', room_id
+    return 'unknown', room_id
 
 
 def _latest_listings(session, hotel_id=None):
@@ -194,7 +236,7 @@ def gone_rooms(session, hotel_id=None):
             room_id, listed_hotel, booking, entry, removed_at=removed_at or entry.exported_at,
             inventory_id=snapshot.get('inventory_id'),
             hotel_number=snapshot.get('hotel_confirmation_number') or booking.get('hotel_confirmation_number'),
-            moved_to=room, removed_by=deleted_by))
+            moved_to=room, removed_by=deleted_by, attendee_id=snapshot.get('attendee_id')))
     return sorted(gone, key=lambda g: g.removed_at)
 
 

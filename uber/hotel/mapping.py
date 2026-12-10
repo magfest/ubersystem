@@ -379,6 +379,7 @@ class BookingIndex:
         # Rooms the hotel was sent that are gone from it answer only to the
         # numbers that named them.
         from uber.hotel.hotel_view import gone_rooms
+        self._session, self._tracked = session, {}
         self.deleted, self.deleted_by_number = set(), {}
         for gone in gone_rooms(session, hotel_id):
             self.deleted.add(gone.assignment_id)
@@ -431,7 +432,7 @@ class BookingIndex:
         room_id = (mapped.get('match.assignment_id') or '').strip().lower()
         if room_id in self.check_in:
             return [room_id], 'matched', self._via(room_id, mapped)
-        if room_id in self.deleted:
+        if room_id in self.deleted or self._tracked_deletion(room_id):
             return [room_id], 'deleted', ''
 
         our_number = mapped.get('match.confirmation_num', '').strip()
@@ -460,6 +461,16 @@ class BookingIndex:
 
         candidates = self._narrow(list(candidates), mapped)
         return candidates, 'matched' if len(candidates) == 1 else 'ambiguous', via
+
+    def _tracked_deletion(self, room_id):
+        """Whether our room ID names a room whose deletion was tracked, though
+        this hotel was never sent it."""
+        if not room_id:
+            return False
+        if room_id not in self._tracked:
+            from uber.hotel.hotel_view import tracked_room
+            self._tracked[room_id] = tracked_room(self._session, room_id) is not None
+        return self._tracked[room_id]
 
     def _via(self, ra_id, mapped):
         """'roommate' when the row's guest is one of the room's roommates
@@ -518,7 +529,8 @@ def match_row_detail(session, mapped, hotel_id=None):
     status is 'matched' for exactly one candidate, 'ambiguous' for several,
     'deleted' when the row names only rooms gone from the hotel, and
     'unmatched' for none. A room is gone when the hotel was sent it and it
-    has since been deleted or moved to another hotel.
+    has since been deleted or moved to another hotel, or when the row's room
+    ID is one whose deletion was tracked.
 
     Precedence runs from the most reliable key down: our room ID identifies
     that one room, our own confirmation number identifies every room on its
