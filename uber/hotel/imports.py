@@ -190,7 +190,7 @@ def _read_with_template(session, record, raw, filename, template, hotel):
         return {'updated': 0, 'unchanged': 0, 'changes': [], 'error': error,
                 'record': record}
 
-    counts = {'matched': 0, 'ambiguous': 0, 'unmatched': 0}
+    counts = {'matched': 0, 'ambiguous': 0, 'unmatched': 0, 'deleted': 0}
     bookings = mapping.BookingIndex(session, hotel_id=str(hotel.id) if hotel else None)
     for source in source_rows:
         _ids, status, _via = bookings.match(mapping.apply_maps(source, template))
@@ -199,6 +199,7 @@ def _read_with_template(session, record, raw, filename, template, hotel):
     record.matched_count = counts['matched']
     record.ambiguous_count = counts['ambiguous']
     record.unmatched_count = counts['unmatched']
+    record.deleted_count = counts['deleted']
     record.note = 'Waiting for review'
     session.flush()
 

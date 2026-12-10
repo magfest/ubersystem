@@ -12,7 +12,7 @@ from tests.hotel.factories import (N, make_application, make_assignment,
 
 CANONICAL_KEYS = {
     'assignment_id', 'lottery_application_id', 'parent_assignment_id',
-    'confirmation_num', 'response_id', 'assignment_reason', 'status', 'is_cancelled',
+    'confirmation_num', 'response_id', 'assignment_reason', 'status', 'is_cancelled', 'is_deleted',
     'hotel', 'hotel_id', 'partition_id', 'partition_name',
     'partition_bill_reference', 'room_type', 'suite_type',
     'check_in_date', 'check_out_date', 'num_nights',

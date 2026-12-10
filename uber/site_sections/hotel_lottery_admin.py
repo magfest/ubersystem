@@ -1885,6 +1885,7 @@ class Root:
             timeline_hotel = all_hotels[0]
 
         from uber.hotel.exports import unprocessed_imports
+        from uber.hotel.hotel_view import unconfirmed_gone_rooms
         from uber.models.hotel import ImportMappingTemplate
 
         return {
@@ -1895,6 +1896,7 @@ class Root:
                          if timeline_hotel else []),
             'all_hotels': all_hotels,
             'pending_uploads': unprocessed_imports(session),
+            'unconfirmed_gone': unconfirmed_gone_rooms(session),
             'import_templates': session.query(ImportMappingTemplate).filter_by(
                 active=True).order_by(ImportMappingTemplate.name).all(),
         }
@@ -2159,8 +2161,7 @@ class Root:
         page_size = 50
 
         rows = list(record.parsed_rows or [])
-        total_rows = ((record.matched_count or 0) + (record.ambiguous_count or 0)
-                      + (record.unmatched_count or 0))
+        total_rows = record.row_count
         # Files above the storage cap keep only a slice in JSONB; anything
         # a filter or a later page might need comes from the file on disk.
         # Stored rows past the cap are hand matches, out of file order.
@@ -2169,10 +2170,14 @@ class Root:
             rows = mapping.full_parsed_rows(session, record)
 
         assignment_ids = {aid for row in rows for aid in row.get('assignment_ids', [])}
-        by_id = {}
+        by_id, deleted_by_id = {}, {}
         if assignment_ids:
             by_id = {str(ra.id): ra for ra in session.query(RoomAssignment).filter(
                 RoomAssignment.id.in_(assignment_ids)).all()}
+            if any(row.get('status') == 'deleted' for row in rows):
+                from uber.hotel.hotel_view import gone_rooms
+                deleted_by_id = {g.assignment_id: g for g in gone_rooms(session, record.hotel_id)
+                                 if g.assignment_id in assignment_ids}
 
         # The comparison is recomputed here rather than stored, so a value
         # synced a moment ago stops showing as changed.
@@ -2192,13 +2197,14 @@ class Root:
                 'mapped': row.get('mapped', {}),
                 'assignment': primary,
                 'candidates': [by_id[i] for i in ids if i in by_id],
+                'deleted_rooms': [deleted_by_id[i] for i in ids if i in deleted_by_id],
                 'diff': diff,
                 'changed': [d for d in diff if d['changed']],
             })
 
         if filter == 'changed':
             prepared = [r for r in prepared if r['changed']]
-        elif filter in ('ambiguous', 'unmatched', 'matched'):
+        elif filter in ('ambiguous', 'unmatched', 'matched', 'deleted'):
             prepared = [r for r in prepared if r['status'] == filter]
 
         total = len(prepared)
@@ -2220,6 +2226,7 @@ class Root:
                 'matched': record.matched_count,
                 'ambiguous': record.ambiguous_count,
                 'unmatched': record.unmatched_count,
+                'deleted': record.deleted_count,
             },
             'import_templates': session.query(ImportMappingTemplate).filter_by(
                 active=True).order_by(ImportMappingTemplate.name).all(),

@@ -1852,6 +1852,10 @@ class HotelLookup:
         admin spreadsheet export (see uber.hotel.exports.booking_dict);
         the legacy duplicate alias keys (`room_id`,
         `hotel_cancellation_number`, `last_modified`, `assigned_*`) are gone.
+        Every room an earlier export to the hotel listed is accounted for:
+        after the current rooms come those since expired or cancelled, as
+        they stand, then those deleted or moved to another hotel, as last
+        sent, with status 'Deleted' and is_cancelled and is_deleted true.
 
         `exported_by` is the portal username of whoever pulled the export,
         shown in the Who column of the exports page. Optional, so an older
@@ -1865,6 +1869,7 @@ class HotelLookup:
         """
         who = str(exported_by or '').strip()[:255] or 'api'
         from uber.hotel.exports import booking_dict, resolve_lottery_hotel
+        from uber.hotel.hotel_view import earlier_bookings
         from uber.hotel.queries import exported_assignments_for_hotel
 
         with Session() as session:
@@ -1908,12 +1913,10 @@ class HotelLookup:
                 if prev and prev[0]:
                     last_export_time = prev[0].isoformat()
 
-            bookings = []
-            hotels_exported = set()
-            for ra in assignments:
-                bookings.append(booking_dict(ra, ra.lottery_application))
-                if ra.inventory and ra.inventory.hotel_id:
-                    hotels_exported.add(str(ra.inventory.hotel_id))
+            bookings = [booking_dict(ra, ra.lottery_application) for ra in assignments]
+            for hotel_id in sorted(export_hotel_ids):
+                bookings += earlier_bookings(session, hotel_id, inventory_ids=inv_ids)
+            hotels_exported = {b['hotel_id'] for b in bookings if b['hotel_id']}
 
             # Retain what each hotel actually pulled, the same way the
             # dashboard download does, so the exports page can reproduce
