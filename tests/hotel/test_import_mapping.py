@@ -453,24 +453,26 @@ def test_an_unrecognized_file_is_held_and_can_be_read_with_a_chosen_format(sessi
     assert not ra.hotel_confirmation_number
 
 
-def test_stored_rows_are_capped_and_reread_from_disk(session, no_cherrypy_session,
-                                                     monkeypatch):
+def test_every_row_is_stored_and_older_capped_uploads_are_completed(session, no_cherrypy_session):
     from uber.hotel.imports import _store_file
 
-    monkeypatch.setattr(mapping, 'STORED_ROW_CAP', 2)
     raw = _room_list_csv([
         {'email': f'row{i}@example.com', 'acknowledgement_number': f'ACK{i}'}
-        for i in range(4)])
+        for i in range(600)])
 
     record = _store_file(session, raw, 'big.csv', 'text/csv', None, 'admin', 'T')
     summary = mapping.prepare_import_review(session, record, raw, 'big.csv')
     assert summary is not None
-    assert summary['total'] == 4
-    assert len(record.parsed_rows) == 2
+    assert summary['total'] == 600
+    assert len(record.parsed_rows) == 600
 
+    # An upload from when only the first rows were kept.
+    record.parsed_rows = record.parsed_rows[:2]
+    session.flush()
     full = mapping.full_parsed_rows(session, record)
-    assert len(full) == 4
-    assert [row['index'] for row in full] == [0, 1, 2, 3]
+    assert [row['index'] for row in full] == list(range(600))
+    assert len(record.parsed_rows) == 600
+    assert record.row_count == 600
 
 
 def test_matching_a_file_does_not_query_per_row(session, no_cherrypy_session):
@@ -913,7 +915,7 @@ def test_a_hand_match_past_the_storage_cap_survives_a_reread(session, no_cherryp
 
     rows, _error = mapping.build_rows(session, ROOMING_LIST, 'list.csv', template,
                                       hotel_id=str(hotel.id))
-    # Only the first two rows are stored, as if the file were over the cap.
+    # Only the first two rows are stored, as older uploads over 500 rows were.
     record = HotelImportFile(hotel_id=hotel.id, filename='list.csv', filepath=str(upload),
                              parsed_rows=rows[:2], unmatched_count=4)
     session.add(record)
@@ -929,17 +931,16 @@ def test_a_hand_match_past_the_storage_cap_survives_a_reread(session, no_cherryp
     assert reread[3]['assignment_ids'] == [str(right.id)]
 
 
-def test_review_pages_past_the_cap_follow_file_order(session, no_cherrypy_session, monkeypatch):
+def test_review_of_an_older_capped_upload_follows_file_order(session, no_cherrypy_session):
     import inspect
     from uber.hotel.imports import _store_file
     from uber.site_sections import hotel_lottery_admin
 
-    monkeypatch.setattr(mapping, 'STORED_ROW_CAP', 2)
     raw = _room_list_csv([{'email': f'row{i}@example.com'} for i in range(120)])
     record = _store_file(session, raw, 'big.csv', 'text/csv', None, 'admin', 'T')
     mapping.prepare_import_review(session, record, raw, 'big.csv')
     full = mapping.full_parsed_rows(session, record)
-    # The capped slice plus 60 rows matched by hand from past the cap.
+    # An older upload: its first rows plus 60 matched by hand from further down.
     record.parsed_rows = full[:2] + full[60:120]
     session.flush()
 

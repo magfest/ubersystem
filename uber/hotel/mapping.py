@@ -111,10 +111,6 @@ BUILTIN_CONFIRMATION_LIST = {
     },
 }
 
-# How many parsed rows are frozen onto a HotelImportFile as JSONB. Larger
-# files re-read the retained file from disk (see full_parsed_rows).
-STORED_ROW_CAP = 500
-
 
 def signature_for(fieldnames):
     """A stable fingerprint of a file's headers, for matching a template."""
@@ -589,13 +585,8 @@ def assign_row(session, record, row_index, ra):
     from uber.models.hotel import RoomAssignment
 
     # Copied so the edit differs from the loaded value; an in-place change is not saved.
-    rows = [dict(r) for r in record.parsed_rows or []]
+    rows = [dict(r) for r in full_parsed_rows(session, record)]
     row = next((r for r in rows if str(r.get('index')) == str(row_index)), None)
-    stored = row is not None
-    if row is None:
-        # Rows past the storage cap live only in the retained file.
-        row = next((r for r in full_parsed_rows(session, record)
-                    if str(r.get('index')) == str(row_index)), None)
     if row is None:
         return False
 
@@ -620,13 +611,9 @@ def assign_row(session, record, row_index, ra):
     row['status'] = 'matched'
     # Keep guest fields off the leader when the row names one of the roommates.
     row['via'] = 'roommate' if _names_a_roommate(ra, row.get('mapped') or {}) else ''
-    if not stored:
-        # Kept beside the stored slice so a re-read of the file keeps the match.
-        rows.append(row)
-        rows.sort(key=lambda r: r.get('index') or 0)
     record.parsed_rows = rows
-    # Adjusted incrementally rather than recounted, because the stored
-    # rows may be only a slice of the file.
+    # Adjusted incrementally rather than recounted: an older upload whose
+    # file is gone holds only a slice of its rows.
     if previous_status != 'matched':
         record.matched_count += 1
         if previous_status == 'ambiguous':
@@ -827,8 +814,7 @@ def prepare_import_review(session, record, raw, filename, template_id='',
     admin fixing a template mid-review must not silently change what a
     half-reviewed file is recorded as having said. The comparison against
     live bookings is still recomputed on every view, so a synced value stops
-    showing as changed immediately. Storage is capped at STORED_ROW_CAP rows;
-    the retained file on disk covers the rest (see full_parsed_rows).
+    showing as changed immediately. Every row is stored.
 
     Returns a summary, or None when no format reads the file.
     """
@@ -854,7 +840,7 @@ def prepare_import_review(session, record, raw, filename, template_id='',
         return None
 
     counts = counts_for(rows)
-    record.parsed_rows = rows[:STORED_ROW_CAP]
+    record.parsed_rows = rows
     record.parse_error = ''
     record.status = 'pending'
     record.template_id = getattr(template, 'id', None)
@@ -868,9 +854,10 @@ def prepare_import_review(session, record, raw, filename, template_id='',
 
 
 def full_parsed_rows(session, record):
-    """Every parsed row of an upload, re-read from the retained file on disk
-    when the frozen JSONB was capped at STORED_ROW_CAP. Falls back to the
-    stored slice when the file is gone or no longer readable."""
+    """Every parsed row of an upload. Uploads made while storage was capped
+    at 500 rows are re-read from the retained file on disk and the full
+    set is then stored; they fall back to the stored slice when the file
+    is gone or no longer readable."""
     stored = list(record.parsed_rows or [])
     if len(stored) >= record.row_count:
         return stored
@@ -890,4 +877,12 @@ def full_parsed_rows(session, record):
         return stored
     # Stored rows carry matches made by hand, which a fresh read cannot know.
     kept = {str(r.get('index')): r for r in stored}
-    return [kept.get(str(r.get('index')), r) for r in rows]
+    merged = [kept.get(str(r.get('index')), r) for r in rows]
+    counts = counts_for(merged)
+    record.parsed_rows = merged
+    record.matched_count = counts['matched']
+    record.ambiguous_count = counts['ambiguous']
+    record.unmatched_count = counts['unmatched']
+    record.deleted_count = counts['deleted']
+    session.add(record)
+    return list(merged)

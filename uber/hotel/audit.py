@@ -15,6 +15,7 @@ helpers here are shared by the report handler and the hide/unhide/note
 POST handlers in uber.site_sections.hotel_lottery_admin.
 """
 from collections import defaultdict
+from datetime import timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import lazyload, selectinload
@@ -25,8 +26,11 @@ from uber.hotel.queries import occupancy_by_block_night, overlaps
 from uber.models import Attendee, LotteryApplication
 from uber.models.hotel import (HotelRoomInventory, HotelRoomIssueNote,
                                InventoryPartition, InventoryPartitionBlock,
-                               LotteryHotel, LotteryRoomType, RoomAssignment,
+                               LotteryRoomType, RoomAssignment,
                                room_assignment_occupant)
+
+# Listed only when the report is filtered to them: true of most rooms, rarely a problem.
+QUIET_KINDS = frozenset({'under_capacity'})
 
 
 def _room_issue(severity, kind, label, assignment, fix_url=None, extra=None):
@@ -54,12 +58,34 @@ def _inv_issue(severity, kind, label, inventory=None, partition=None,
     }
 
 
+def _type_id(inv):
+    return (inv.suite_type_id if inv.is_suite else inv.room_type_id) if inv else None
+
+
+def _peak_quantity(inv, nights):
+    """The most rooms the block has on any night; per-night rows override
+    the flat quantity, so the flat number alone can be 0 on a live block."""
+    by_night = inv.night_quantity_map
+    flat = inv.quantity or 0
+    values = [by_night.get(night, flat) for night in nights] + list(by_night.values())
+    if not nights:
+        values.append(flat)
+    return max(values)
+
+
+def _stay_nights(ra):
+    first, last = ra.assigned_check_in_date, ra.assigned_check_out_date
+    if not first or not last:
+        return []
+    return [first + timedelta(days=i) for i in range((last - first).days)]
+
+
 def build_audit_context(session):
     """Prefetch everything the issue checks share into one lookup dict.
 
     Keys:
-      session - kept for the two checks that resolve rare ids lazily
-        (partition_unconfigured, insufficient_connectors_at_hotel).
+      session - kept for the check that resolves a rare id lazily
+        (partition_unconfigured).
       live - all live assignments; these are what we audit.
       by_id - {assignment_id: RoomAssignment} over the live set.
       occupant_ids - {assignment_id: {attendee_id}} from the occupant M2M.
@@ -72,6 +98,13 @@ def build_audit_context(session):
         future multi-parent extension.
       all_types_by_id - every LotteryRoomType.
       all_inventory - all active inventory.
+      inactive_inventory_in_use - inactive blocks that still hold live rooms.
+      nights - every night of the event window ([] when it isn't configured).
+      unroomable - {attendee_id: Attendee} for people on a live room who
+        can no longer hold one.
+      ended_confirmed - cancelled/expired rooms the hotel confirmed and has
+        not confirmed cancelling.
+      unroomed_members - [(member application, leader's room)].
       partition_blocks_by_inv - partition-block index keyed by
         inventory_id so the per-partition oversubscription check is a
         constant-time lookup per row.
@@ -159,6 +192,49 @@ def build_audit_context(session):
 
     ci_start = c.HOTEL_LOTTERY_CHECKIN_START.date() if c.HOTEL_LOTTERY_CHECKIN_START else None
     co_end = c.HOTEL_LOTTERY_CHECKOUT_END.date() if c.HOTEL_LOTTERY_CHECKOUT_END else None
+    nights = ([ci_start + timedelta(days=i) for i in range((co_end - ci_start).days)]
+              if ci_start and co_end else [])
+
+    inactive_inventory_in_use = list({
+        ra.inventory.id: ra.inventory for ra in live
+        if ra.inventory and not ra.inventory.active}.values())
+
+    # An IN over a union, not OR-ed EXISTS: the latter runs a subplan per attendee.
+    on_live_room = sa.union(
+        sa.select(RoomAssignment.attendee_id).where(RoomAssignment.is_live),
+        sa.select(room_assignment_occupant.c.attendee_id).join(
+            RoomAssignment, RoomAssignment.id == room_assignment_occupant.c.room_assignment_id)
+        .where(RoomAssignment.is_live))
+    unroomable = {a.id: a for a in session.query(Attendee).filter(
+        Attendee.id.in_(on_live_room), sa.not_(Attendee.can_hold_hotel_room))}
+
+    ended_confirmed = (session.query(RoomAssignment)
+                       .filter(~RoomAssignment.is_live,
+                               sa.func.coalesce(RoomAssignment.hotel_confirmation_number, '') != '',
+                               sa.func.coalesce(RoomAssignment.cancellation_confirmation_number, '') == '')
+                       .options(lazyload(RoomAssignment.attendee), lazyload(RoomAssignment.occupants))
+                       .all())
+
+    # Members who joined a group after its room was awarded are not added to the room.
+    roomed = set().union(*occupant_ids.values()) | {ra.attendee_id for ra in live}
+    leader_rooms = defaultdict(list)
+    for ra in live:
+        if ra.lottery_application_id and ra.is_released and not ra.parent_assignment_id:
+            leader_rooms[ra.lottery_application_id].append(ra)
+    unroomed_members = []
+    if leader_rooms:
+        # Same people as LotteryApplication.valid_group_members. Ids first:
+        # nearly every member is on a room, so few rows need loading.
+        member_ids = [app_id for app_id, attendee_id in (
+            session.query(LotteryApplication.id, LotteryApplication.attendee_id)
+            .join(Attendee, Attendee.id == LotteryApplication.attendee_id)
+            .filter(LotteryApplication.parent_application_id.in_(list(leader_rooms)),
+                    LotteryApplication.status.in_([c.COMPLETE, c.REJECTED] + c.HOTEL_LOTTERY_AWARD_STATUSES),
+                    Attendee.hotel_lottery_eligible)) if attendee_id not in roomed]
+        if member_ids:
+            unroomed_members = [
+                (member, leader_rooms[member.parent_application_id][0])
+                for member in session.query(LotteryApplication).filter(LotteryApplication.id.in_(member_ids))]
 
     # Physical-room catalog: rooms by id, and live assignments grouped by
     # physical room for the double-booking scan.
@@ -186,6 +262,11 @@ def build_audit_context(session):
         'awarded_apps': awarded_apps,
         'ci_start': ci_start,
         'co_end': co_end,
+        'nights': nights,
+        'inactive_inventory_in_use': inactive_inventory_in_use,
+        'unroomable': unroomable,
+        'ended_confirmed': ended_confirmed,
+        'unroomed_members': unroomed_members,
         'physical_rooms': physical_rooms,
         'live_by_physical': live_by_physical,
     }
@@ -261,11 +342,9 @@ def check_orphan_connectors(ctx):
             # connector is now hanging off something that doesn't
             # need it.
             child_inv = ra.inventory
-            child_type_id = (child_inv.room_type_id
-                             or child_inv.suite_type_id) if child_inv else None
+            child_type_id = _type_id(child_inv)
             parent_inv = parent.inventory
-            parent_type_id = (parent_inv.room_type_id
-                              or parent_inv.suite_type_id) if parent_inv else None
+            parent_type_id = _type_id(parent_inv)
             expected_parent_type_id = None
             if child_type_id and child_type_id in room_type_parents:
                 expected_parent_type_id = room_type_parents[child_type_id][0]
@@ -290,7 +369,7 @@ def check_orphan_connectors(ctx):
 
 
 def check_assignment_dates(ctx):
-    """missing_dates / inverted_dates / too_short / out_of_range."""
+    """missing_dates / inverted_dates / out_of_range."""
     issues = []
     ci_start = ctx['ci_start']
     co_end = ctx['co_end']
@@ -307,14 +386,6 @@ def check_assignment_dates(ctx):
                     'error', 'inverted_dates',
                     "Check-out date is on or before the check-in date.",
                     ra, fix))
-            else:
-                nights = (ra.assigned_check_out_date
-                          - ra.assigned_check_in_date).days
-                if nights < 1:
-                    issues.append(_room_issue(
-                        'error', 'too_short',
-                        "Stay is less than one night long.",
-                        ra, fix))
             if ci_start and ra.assigned_check_in_date < ci_start:
                 issues.append(_room_issue(
                     'warning', 'out_of_range',
@@ -331,15 +402,13 @@ def check_assignment_dates(ctx):
 
 
 def check_occupancy(ctx):
-    """empty_room / over_capacity / under_capacity.
+    """over_capacity / under_capacity.
 
     Occupants vs inventory capacity. The booker (attendee_id) is ALWAYS
     implicitly an occupant - they're the name on the reservation - even
     when the room_assignment_occupant M2M row is missing (the
     ensure_booker_is_occupant presave keeps it in sync, but
-    older/imported rows may lack it). Fold the booker into the set so a
-    room with a booker is never flagged "empty", and the booker still
-    counts toward capacity.
+    older/imported rows may lack it), so the booker counts toward capacity.
     """
     issues = []
     for ra in ctx['live']:
@@ -353,13 +422,7 @@ def check_occupancy(ctx):
         occupant_count = len(occupant_ids)
         cap = inv.capacity or 0
         min_cap = inv.min_capacity or 0
-        if occupant_count == 0:
-            issues.append(_room_issue(
-                'error', 'empty_room',
-                "No occupants assigned - the hotel needs a name "
-                "on the reservation.",
-                ra, fix))
-        elif cap and occupant_count > cap:
+        if cap and occupant_count > cap:
             issues.append(_room_issue(
                 'error', 'over_capacity',
                 f"{occupant_count} occupants in a room with "
@@ -395,18 +458,23 @@ def check_secured_without_payment(ctx):
 
 def check_childless_parents(ctx):
     """childless_parent: for each live primary whose room type is a
-    connector parent, tally the live children by type and warn when any
-    required type is short."""
+    connector parent, tally the live children by type and flag any
+    required type that is short. Only a warning when the booker holds the
+    connector as a separate room: the hotel still gets both."""
     issues = []
     children_of = ctx['children_of']
     room_type_children_needed = ctx['room_type_children_needed']
+    standalone = defaultdict(list)
+    for ra in ctx['live']:
+        if not ra.parent_assignment_id and ra.inventory:
+            standalone[(ra.attendee_id, _type_id(ra.inventory))].append(ra)
     for parent_ra in ctx['live']:
         if parent_ra.parent_assignment_id:
             continue  # only check primaries
         inv = parent_ra.inventory
         if not inv:
             continue
-        parent_type_id = inv.room_type_id or inv.suite_type_id
+        parent_type_id = _type_id(inv)
         specs = room_type_children_needed.get(parent_type_id, [])
         if not specs:
             continue
@@ -414,12 +482,22 @@ def check_childless_parents(ctx):
         for child in children_of.get(parent_ra.id, []):
             ci = child.inventory
             if ci:
-                kt = ci.room_type_id or ci.suite_type_id
-                kids_by_type[kt] += 1
+                kids_by_type[_type_id(ci)] += 1
         for child_type_id, needed_qty, child_type_name in specs:
             got = kids_by_type.get(child_type_id, 0)
             if got < needed_qty:
                 fix = f'form?id={parent_ra.lottery_application_id}' if parent_ra.lottery_application_id else None
+                separate = [ra for ra in standalone.get((parent_ra.attendee_id, child_type_id), [])
+                            if overlaps(ra.assigned_check_in_date, ra.assigned_check_out_date,
+                                        parent_ra.assigned_check_in_date, parent_ra.assigned_check_out_date)]
+                if got + len(separate) >= needed_qty:
+                    issues.append(_room_issue(
+                        'warning', 'childless_parent',
+                        f"Connector '{child_type_name}' is booked as a separate "
+                        f"room, not linked to this suite: {got} linked, needs "
+                        f"{needed_qty}.",
+                        parent_ra, fix))
+                    continue
                 issues.append(_room_issue(
                     'error', 'childless_parent',
                     f"Suite is missing required connector "
@@ -456,41 +534,53 @@ def check_status_mismatch(ctx):
     return issues
 
 
+def _same_suite(a, b):
+    return (a.parent_assignment_id == b.id or b.parent_assignment_id == a.id
+            or (a.parent_assignment_id and a.parent_assignment_id == b.parent_assignment_id))
+
+
 def check_double_booked(ctx):
-    """double_booked: an attendee listed as occupant of two assignments
-    whose dates overlap. We check across `occupants` (the M2M), not
-    `attendee_id` - the booker can hold many rooms intentionally, but an
-    occupant can't be in two rooms on the same night."""
+    """double_booked: two rooms share a person on overlapping nights; one
+    issue per pair of rooms. The rooms of one suite don't count, and
+    neither does a booker holding several non-lottery rooms in their own
+    name, which is how department rooms are booked."""
     issues = []
-    occupant_rooms = defaultdict(list)
+    lottery_reasons = (c.LOTTERY_AWARD, c.SUITE_CONNECTOR)
+    person_rooms = defaultdict(list)
     for ra in ctx['live']:
         if not ra.assigned_check_in_date or not ra.assigned_check_out_date:
             continue
-        for occ_id in ctx['occupant_ids'].get(ra.id, ()):
-            occupant_rooms[occ_id].append(ra)
-    for occ_id, ras in occupant_rooms.items():
-        if len(ras) < 2:
-            continue
-        # Pairwise overlap check (n is small in practice).
+        people = set(ctx['occupant_ids'].get(ra.id, ()))
+        if ra.attendee_id:
+            people.add(ra.attendee_id)
+        for person_id in people:
+            person_rooms[person_id].append(ra)
+
+    # Rooms keep ctx['live'] order for every person, so a pair has one key.
+    pairs = {}
+    for person_id, ras in person_rooms.items():
         for i, a in enumerate(ras):
             for b in ras[i+1:]:
+                if _same_suite(a, b):
+                    continue
                 if overlaps(a.assigned_check_in_date, a.assigned_check_out_date,
                             b.assigned_check_in_date, b.assigned_check_out_date):
-                    # Connector + its own parent overlapping doesn't count
-                    # - the connector is part of the same block.
-                    if (a.parent_assignment_id == b.id
-                            or b.parent_assignment_id == a.id):
-                        continue
-                    fix = f'form?id={a.lottery_application_id}' if a.lottery_application_id else None
-                    issues.append(_room_issue(
-                        'warning', 'double_booked',
-                        f"Occupant is on two overlapping rooms "
-                        f"({a.assigned_check_in_date}->"
-                        f"{a.assigned_check_out_date} and "
-                        f"{b.assigned_check_in_date}->"
-                        f"{b.assigned_check_out_date}).",
-                        a, fix,
-                        extra={'other_assignment': b}))
+                    pairs.setdefault((a.id, b.id), (a, b, set()))[2].add(person_id)
+
+    for a, b, people in pairs.values():
+        if (people == {a.attendee_id} and a.attendee_id == b.attendee_id
+                and a.assignment_reason not in lottery_reasons
+                and b.assignment_reason not in lottery_reasons):
+            continue
+        who = 'Occupant is' if len(people) == 1 else f'{len(people)} occupants are'
+        fix = f'form?id={a.lottery_application_id}' if a.lottery_application_id else None
+        issues.append(_room_issue(
+            'warning', 'double_booked',
+            f"{who} on two overlapping rooms "
+            f"({a.assigned_check_in_date}->{a.assigned_check_out_date} and "
+            f"{b.assigned_check_in_date}->{b.assigned_check_out_date}).",
+            a, fix,
+            extra={'other_assignment': b, 'shared_attendee_ids': people}))
     return issues
 
 
@@ -502,6 +592,7 @@ def check_inventory_blocks(ctx):
     session = ctx['session']
     partition_blocks_by_inv = ctx['partition_blocks_by_inv']
     live_by_inv = ctx['live_by_inv']
+    nights = ctx['nights']
     inv_issues = []
 
     for inv in ctx['all_inventory']:
@@ -510,12 +601,12 @@ def check_inventory_blocks(ctx):
         fix = f'edit_inventory_item?id={inv.id}'
 
         # Static config sanity:
-        #   - active inventory at quantity 0 = mistake
+        #   - active inventory with no rooms on any night = mistake
         #   - active inventory whose hotel/type is inactive = stranded
-        if inv.quantity == 0:
+        if _peak_quantity(inv, nights) == 0:
             inv_issues.append(_inv_issue(
                 'warning', 'zero_quantity',
-                "Active inventory configured with quantity zero - "
+                "Active inventory has no rooms on any night - "
                 "either deactivate it or set a non-zero quantity.",
                 inventory=inv, fix_url=fix))
         if inv.hotel and not inv.hotel.active:
@@ -546,11 +637,21 @@ def check_inventory_blocks(ctx):
                 "no room_type set.",
                 inventory=inv, fix_url=fix))
 
-        # Partition blocks summing to more than the inventory's cap:
-        # a configuration bug, not a runtime overlap.
+        # Partition blocks that can together take more rooms than the
+        # inventory has on a night: a configuration bug, not a runtime
+        # overlap. Each partition is limited to the night's quantity, so a
+        # closed night can't be over-allocated.
         blocks = partition_blocks_by_inv.get(inv_id, [])
         partition_total = sum(pb.quantity for pb in blocks)
-        if inv.quantity and partition_total > inv.quantity:
+        short_nights = []
+        for night in nights or [None]:
+            qty = inv.quantity_for_night(night) if night else (inv.quantity or 0)
+            reachable = sum(min(pb.quantity, qty) for pb in blocks)
+            if reachable > qty:
+                short_nights.append((night, reachable, qty))
+        short_nights.sort(key=lambda n: n[2] - n[1])
+        if short_nights:
+            worst_night, _reachable, worst_qty = short_nights[0]
             # Largest allocator first.
             breakdown = sorted(
                 ({'id': str(pb.partition_id),
@@ -559,14 +660,17 @@ def check_inventory_blocks(ctx):
                   'quantity': pb.quantity}
                  for pb in blocks),
                 key=lambda p: p['quantity'], reverse=True)
+            when = (f" on {worst_night} ({len(short_nights)} night(s) affected)"
+                    if worst_night else "")
             inv_issues.append(_inv_issue(
                 'error', 'partition_overallocated',
                 f"Partition blocks sum to {partition_total} rooms "
-                f"but this inventory only has {inv.quantity}.",
+                f"but this inventory only has {worst_qty}{when}.",
                 inventory=inv, fix_url=fix,
                 extra={'partition_total': partition_total,
-                       'inventory_quantity': inv.quantity,
-                       'partitions': breakdown}))
+                       'inventory_quantity': worst_qty,
+                       'partitions': breakdown,
+                       'short_nights': short_nights}))
 
         # Night-level oversubscription: walk every night in the
         # event window covered by an assignment and tally occupancy
@@ -589,11 +693,13 @@ def check_inventory_blocks(ctx):
             cap = inv.quantity_for_night(night)
             if used > cap:
                 bad_nights.append((night, used, cap))
+        # Worst night first: the label and the report lead with it.
+        bad_nights.sort(key=lambda n: n[2] - n[1])
         if bad_nights:
             inv_issues.append(_inv_issue(
                 'error', 'oversubscribed_inventory',
                 f"Inventory is oversubscribed on "
-                f"{len(bad_nights)} night(s). First: "
+                f"{len(bad_nights)} night(s). Worst: "
                 f"{bad_nights[0][0]} ({bad_nights[0][1]} "
                 f"assigned vs cap {bad_nights[0][2]}).",
                 inventory=inv, fix_url=fix,
@@ -624,15 +730,16 @@ def check_inventory_blocks(ctx):
                 continue
             bad = []
             for night, used in sorted(by_night.items()):
-                cap = pb.quantity
+                cap = min(pb.quantity, inv.quantity_for_night(night))
                 if used > cap:
                     bad.append((night, used, cap))
+            bad.sort(key=lambda n: n[2] - n[1])
             if bad:
                 inv_issues.append(_inv_issue(
                     'error', 'oversubscribed_partition',
                     f"Partition '{pb.partition.name}' is "
                     f"oversubscribed on {len(bad)} night(s). "
-                    f"First: {bad[0][0]} ({bad[0][1]} "
+                    f"Worst: {bad[0][0]} ({bad[0][1]} "
                     f"assigned vs cap {bad[0][2]}).",
                     inventory=inv, partition=pb.partition,
                     fix_url=fix, extra={'bad_nights': bad}))
@@ -641,26 +748,26 @@ def check_inventory_blocks(ctx):
 
 
 def check_connector_capacity(ctx):
-    """broken_connector_config / insufficient_connectors /
-    insufficient_connectors_at_hotel.
+    """broken_connector_config / insufficient_connectors.
 
     If a room type follows another, the lottery (when it awards a full
     parent inventory) needs enough child inventory to satisfy the
-    coupling. Check at two granularities: globally and per-hotel (so an
-    Exec Suite that's only offered at hotel X must have its Standard
-    King connectors also at hotel X)."""
-    session = ctx['session']
+    coupling. Checked per hotel, since connectors are physical neighbors
+    and can't follow across properties. Quantities are each block's
+    busiest night, and a deactivated block still counts while it holds
+    live rooms."""
     all_types_by_id = ctx['all_types_by_id']
+    nights = ctx['nights']
     inv_issues = []
 
-    inv_qty_by_type = defaultdict(int)
-    inv_qty_by_hotel_type = defaultdict(lambda: defaultdict(int))
-    for inv in ctx['all_inventory']:
-        tid = inv.suite_type_id if inv.is_suite else inv.room_type_id
+    hotels = {}
+    qty_by_hotel_type = defaultdict(lambda: defaultdict(int))
+    for inv in ctx['all_inventory'] + ctx['inactive_inventory_in_use']:
+        tid = _type_id(inv)
         if not tid:
             continue
-        inv_qty_by_type[tid] += inv.quantity or 0
-        inv_qty_by_hotel_type[inv.hotel_id][tid] += inv.quantity or 0
+        hotels[inv.hotel_id] = inv.hotel
+        qty_by_hotel_type[inv.hotel_id][tid] += _peak_quantity(inv, nights)
 
     for rt in all_types_by_id.values():
         if not rt.connects_to_type_id or rt.connector_quantity <= 0:
@@ -675,36 +782,16 @@ def check_connector_capacity(ctx):
                 fix_url=f'edit_room_type?id={rt.id}'))
             continue
 
-        parent_total = inv_qty_by_type.get(parent.id, 0)
-        child_total = inv_qty_by_type.get(rt.id, 0)
-        needed = parent_total * rt.connector_quantity
-        if parent_total > 0 and child_total < needed:
-            inv_issues.append(_inv_issue(
-                'error', 'insufficient_connectors',
-                f"Configured inventory of connector '{rt.name}' "
-                f"({child_total}) is below what parent "
-                f"'{parent.name}' would need if fully awarded "
-                f"({parent_total} x {rt.connector_quantity} = "
-                f"{needed}).",
-                room_type=rt,
-                fix_url=f'edit_room_type?id={rt.id}',
-                extra={'parent_total': parent_total,
-                       'child_total': child_total,
-                       'needed': needed}))
-
-        # Per-hotel: every hotel offering the parent needs the
-        # child inventory locally too - connectors are physical
-        # neighbors, they can't follow across properties.
-        for hotel_id, types_at_hotel in inv_qty_by_hotel_type.items():
+        for hotel_id, types_at_hotel in qty_by_hotel_type.items():
             p_here = types_at_hotel.get(parent.id, 0)
             if p_here <= 0:
                 continue
             c_here = types_at_hotel.get(rt.id, 0)
             local_needed = p_here * rt.connector_quantity
             if c_here < local_needed:
-                hotel = session.query(LotteryHotel).get(hotel_id)
+                hotel = hotels.get(hotel_id)
                 inv_issues.append(_inv_issue(
-                    'error', 'insufficient_connectors_at_hotel',
+                    'error', 'insufficient_connectors',
                     f"Hotel '{hotel.name if hotel else hotel_id}' "
                     f"offers {p_here} '{parent.name}' rooms but "
                     f"only has {c_here} '{rt.name}' connector "
@@ -775,9 +862,9 @@ def check_physical_block_mismatch(ctx):
 
 def check_physical_catalog_counts(ctx):
     """catalog_count_mismatch: for blocks that HAVE a physical-room
-    catalog, the in-service room count differs from the block quantity.
-    Quantities are deliberately independent of the catalog - this is an
-    advisory warning, not an enforcement."""
+    catalog, the in-service room count differs from the block's quantity
+    on its busiest night. Quantities are deliberately independent of the
+    catalog - this is an advisory warning, not an enforcement."""
     issues = []
     per_block = defaultdict(int)
     for room in ctx['physical_rooms'].values():
@@ -785,11 +872,12 @@ def check_physical_catalog_counts(ctx):
             per_block[room.inventory_id] += 1
     for inv in ctx['all_inventory']:
         count = per_block.get(inv.id)
-        if count is not None and count != inv.quantity:
+        quantity = _peak_quantity(inv, ctx['nights'])
+        if count is not None and count != quantity:
             issues.append(_inv_issue(
                 'warning', 'catalog_count_mismatch',
-                f"Block quantity is {inv.quantity} but the physical-room "
-                f"catalog has {count} in-service room(s).",
+                f"Block quantity is {quantity} on its busiest night but the "
+                f"physical-room catalog has {count} in-service room(s).",
                 inventory=inv,
                 fix_url=f'physical_rooms?hotel_id={inv.hotel_id}'))
     return issues
@@ -813,14 +901,99 @@ def check_physical_room_wrong_hotel(ctx):
     return issues
 
 
+def check_invalid_badges(ctx):
+    """invalid_badge: the booker or a roommate can no longer hold a room
+    (badge refunded, deferred, invalid...). An error for the booker, whose
+    name is on the reservation."""
+    issues = []
+    unroomable = ctx['unroomable']
+    if not unroomable:
+        return issues
+    for ra in ctx['live']:
+        people = set(ctx['occupant_ids'].get(ra.id, ())) | {ra.attendee_id}
+        gone = sorted((unroomable[pid] for pid in people if pid in unroomable),
+                      key=lambda a: a.id != ra.attendee_id)
+        if not gone:
+            continue
+        names = ', '.join(f"{a.full_name} ({a.badge_status_label})" for a in gone)
+        is_booker = gone[0].id == ra.attendee_id
+        issues.append(_room_issue(
+            'error' if is_booker else 'warning', 'invalid_badge',
+            f"{'Booker' if is_booker else 'Roommate'} no longer has a badge "
+            f"that can hold a room: {names}.",
+            ra, _fix_url_for(ra)))
+    return issues
+
+
+def check_card_deadline(ctx):
+    """card_no_deadline: waiting on a card with no deadline, so the room
+    never expires and holds its inventory indefinitely."""
+    issues = []
+    for ra in ctx['live']:
+        if (ra.status == c.ASSIGNED and ra.require_cc and not ra.cc_token
+                and not ra.deposit_cutoff_date and ra.is_released):
+            issues.append(_room_issue(
+                'warning', 'card_no_deadline',
+                "Room needs a credit card but has no deadline, so it "
+                "will never expire.",
+                ra, _fix_url_for(ra)))
+    return issues
+
+
+def check_closed_nights(ctx):
+    """closed_night: the stay includes a night on which its block has no
+    rooms at all."""
+    issues = []
+    for ra in ctx['live']:
+        inv = ra.inventory
+        if not inv:
+            continue
+        closed = [night for night in _stay_nights(ra) if inv.quantity_for_night(night) == 0]
+        if closed:
+            issues.append(_room_issue(
+                'error', 'closed_night',
+                f"Block has no rooms on {', '.join(str(n) for n in closed)}, "
+                f"which this stay includes.",
+                ra, _fix_url_for(ra)))
+    return issues
+
+
+def check_unconfirmed_cancellations(ctx):
+    """cancel_unconfirmed: the hotel confirmed the room, we since cancelled
+    or expired it, and no cancellation number has come back."""
+    return [_room_issue(
+        'warning', 'cancel_unconfirmed',
+        f"Room is {ra.status_label} but the hotel confirmed it "
+        f"({ra.hotel_confirmation_number}) and has not confirmed cancelling it.",
+        ra, _fix_url_for(ra)) for ra in ctx['ended_confirmed']]
+
+
+def check_unroomed_members(ctx):
+    """member_not_roomed: a member of an awarded group is on no room. The
+    award copies the group onto the room once; later joiners are missed."""
+    issues = []
+    for member, ra in ctx['unroomed_members']:
+        name = member.attendee.full_name if member.attendee else 'A group member'
+        issues.append(_room_issue(
+            'warning', 'member_not_roomed',
+            f"{name} is in this room group but is not on any room.",
+            ra, _fix_url_for(ra), extra={'member_application': member}))
+    return issues
+
+
 ROOM_CHECKS = [
     check_orphan_connectors,
     check_assignment_dates,
+    check_closed_nights,
     check_occupancy,
+    check_invalid_badges,
     check_secured_without_payment,
+    check_card_deadline,
     check_childless_parents,
     check_status_mismatch,
     check_double_booked,
+    check_unroomed_members,
+    check_unconfirmed_cancellations,
     check_physical_double_booked,
     check_physical_block_mismatch,
 ]
@@ -981,7 +1154,7 @@ def _inventory_fixes(iss):
             url = f'physical_rooms?hotel_id={inv.hotel_id}'
         fixes.append({'label': 'Physical rooms', 'url': url})
 
-    if kind.startswith('insufficient_connectors'):
+    if kind == 'insufficient_connectors':
         fixes.append({'label': 'Manage inventory', 'url': 'manage_inventory'})
 
     return fixes
@@ -1012,6 +1185,9 @@ def _issue_fixes(iss):
         if other is not None:
             fixes.append({'label': 'Edit the conflicting room',
                           'url': f'edit_room_assignment?id={other.id}'})
+        member = (iss.get('extra') or {}).get('member_application')
+        if member is not None:
+            fixes.append({'label': "Open member's entry", 'url': f'form?id={member.id}'})
         return fixes
 
     fixes = _inventory_fixes(iss)
