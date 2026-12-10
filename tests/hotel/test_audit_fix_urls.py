@@ -139,14 +139,15 @@ def test_double_booking_links_both_rooms(session, no_cherrypy_session):
                             check_in=date(2027, 1, 7), check_out=date(2027, 1, 10))
     second = make_assignment(session, attendee=attendee, inventory=inv,
                              check_in=date(2027, 1, 8), check_out=date(2027, 1, 11))
-    # The check keys on the occupants M2M, not the booker, since one person
-    # may book several rooms but cannot sleep in two on the same night.
-    # ensure_booker_is_occupant already put the booker in both rooms.
-    assert attendee in first.occupants and attendee in second.occupants
+    # One booker holding several rooms alone is fine; a shared roommate is not.
+    roommate = make_attendee(session)
+    first.occupants.append(roommate)
+    second.occupants.append(roommate)
+    session.flush()
 
     room_issues, _ = _annotated(session)
     doubles = _by_kind(room_issues, 'double_booked')
-    assert doubles, 'expected a double_booked issue'
+    assert len(doubles) == 1, 'one issue per pair of rooms, however many people they share'
 
     urls = ' '.join(f['url'] for f in doubles[0]['fixes'])
     assert str(first.id) in urls
@@ -161,7 +162,7 @@ def _emitted_kinds():
     """The kind strings actually passed to _room_issue/_inv_issue."""
     src = inspect.getsource(audit)
     return set(re.findall(
-        r"_(?:room|inv)_issue\(\s*'(?:error|warning)',\s*'([a-z_]+)'", src))
+        r"_(?:room|inv)_issue\(\s*'(?:error|warning)'[^,]*,\s*'([a-z_]+)'", src))
 
 
 def _ra(**overrides):
@@ -187,9 +188,14 @@ _SYNTHETIC_ISSUES = {
     'orphan_connector': [_room_issue('error', 'orphan_connector', 'x', _FULL_RA)],
     'missing_dates': [_room_issue('error', 'missing_dates', 'x', _FULL_RA)],
     'inverted_dates': [_room_issue('error', 'inverted_dates', 'x', _FULL_RA)],
-    'too_short': [_room_issue('error', 'too_short', 'x', _FULL_RA)],
     'out_of_range': [_room_issue('warning', 'out_of_range', 'x', _FULL_RA)],
-    'empty_room': [_room_issue('error', 'empty_room', 'x', _FULL_RA)],
+    'closed_night': [_room_issue('error', 'closed_night', 'x', _FULL_RA)],
+    'invalid_badge': [_room_issue('error', 'invalid_badge', 'x', _FULL_RA)],
+    'card_no_deadline': [_room_issue('warning', 'card_no_deadline', 'x', _FULL_RA)],
+    'cancel_unconfirmed': [_room_issue('warning', 'cancel_unconfirmed', 'x', _FULL_RA)],
+    'member_not_roomed': [
+        _room_issue('warning', 'member_not_roomed', 'x', _FULL_RA,
+                    extra={'member_application': _APP})],
     'over_capacity': [_room_issue('error', 'over_capacity', 'x', _FULL_RA)],
     'under_capacity': [
         _room_issue('warning', 'under_capacity', 'x', _FULL_RA),
@@ -242,9 +248,6 @@ _SYNTHETIC_ISSUES = {
         _inv_issue('error', 'broken_connector_config', 'x', room_type=_ROOM_TYPE)],
     'insufficient_connectors': [
         _inv_issue('error', 'insufficient_connectors', 'x', room_type=_ROOM_TYPE)],
-    'insufficient_connectors_at_hotel': [
-        _inv_issue('error', 'insufficient_connectors_at_hotel', 'x',
-                   room_type=_ROOM_TYPE)],
     'catalog_count_mismatch': [
         _inv_issue('warning', 'catalog_count_mismatch', 'x', inventory=_INV)],
     'physical_room_wrong_hotel': [

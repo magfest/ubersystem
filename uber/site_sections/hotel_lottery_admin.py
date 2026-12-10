@@ -60,7 +60,7 @@ from uber.hotel.solver import (LOTTERY_TYPE_BOTH,
                                        filter_inventory_table,
                                        materialize_room_assignments,
                                        solve_lottery)
-from uber.hotel.audit import (annotate_issues, collect_issues,
+from uber.hotel.audit import (QUIET_KINDS, annotate_issues, collect_issues,
                                    filter_issues, get_or_make_issue_note,
                                    group_inventory_issues, group_room_issues,
                                    load_issue_notes, prefetch_issue_relations)
@@ -2160,14 +2160,9 @@ class Root:
         page_num = max(1, int(page or 1))
         page_size = 50
 
-        rows = list(record.parsed_rows or [])
+        # Uploads from before every row was stored are completed from the file on disk.
+        rows = mapping.full_parsed_rows(session, record)
         total_rows = record.row_count
-        # Files above the storage cap keep only a slice in JSONB; anything
-        # a filter or a later page might need comes from the file on disk.
-        # Stored rows past the cap are hand matches, out of file order.
-        if len(rows) < total_rows and (
-                filter != 'all' or page_num * page_size > min(len(rows), mapping.STORED_ROW_CAP)):
-            rows = mapping.full_parsed_rows(session, record)
 
         assignment_ids = {aid for row in rows for aid in row.get('assignment_ids', [])}
         by_id, deleted_by_id = {}, {}
@@ -2298,12 +2293,8 @@ class Root:
         if not record or not ra:
             return {'error': 'That upload or booking no longer exists.'}
 
-        row = next((r for r in (record.parsed_rows or [])
+        row = next((r for r in mapping.full_parsed_rows(session, record)
                     if str(r.get('index')) == str(row_index)), None)
-        if row is None:
-            # Rows past the storage cap live only in the retained file.
-            row = next((r for r in mapping.full_parsed_rows(session, record)
-                        if str(r.get('index')) == str(row_index)), None)
         if row is None:
             return {'error': 'That row is no longer in this upload.'}
 
@@ -4729,34 +4720,9 @@ class Root:
         """Cross-check every live RoomAssignment and produce a list of
         validation issues.
 
-        Issue types currently detected:
-          - orphan_connector: connector's parent_assignment_id doesn't
-            resolve to a live assignment for the same attendee.
-          - childless_parent: parent suite is awarded but one or more
-            of its required connector children are missing or short.
-          - over_capacity: occupants count > inventory.capacity.
-          - under_capacity: occupants count < inventory.min_capacity.
-          - empty_room: zero occupants assigned (no booker name on file
-            for the hotel - they'll reject the reservation).
-          - missing_dates: assigned_check_in_date or
-            assigned_check_out_date is null.
-          - inverted_dates: check_in_date >= check_out_date.
-          - too_short: stay length < 1 night.
-          - out_of_range: check-in before HOTEL_LOTTERY_CHECKIN_START
-            or check-out after HOTEL_LOTTERY_CHECKOUT_END.
-          - status_mismatch: app.status doesn't match its rooms
-            (e.g. has rooms but status==COMPLETE; no rooms but
-            status==AWARDED). Caught by the model listener under normal
-            use; this is the audit backstop.
-          - double_booked: same attendee is an occupant on two rooms
-            whose dates overlap.
-          - secured_without_payment: self-pay room flipped to SECURED
-            without a captured CC vault token. The hotel will treat the
-            reservation as unguaranteed; master-bill rooms exempt.
-
-        Plus the inventory/configuration checks registered in
-        uber.hotel.audit.INVENTORY_CHECKS (oversubscription,
-        partition misconfiguration, connector capacity, etc.).
+        The checks and what each kind means live in uber.hotel.audit
+        (ROOM_CHECKS and INVENTORY_CHECKS). Kinds in QUIET_KINDS are left
+        out unless the report is filtered to them.
         """
         issues, inv_issues = collect_issues(session)
 
@@ -4773,6 +4739,15 @@ class Root:
         shown_inv = [i for i in inv_issues if not i['hidden']]
         hidden_inv = [i for i in inv_issues if i['hidden']]
 
+        # Counted before the quiet kinds are dropped so the dropdown still offers them.
+        kind_counts = {}
+        for iss in shown_room + shown_inv:
+            k = iss.get('kind') or 'unknown'
+            kind_counts[k] = kind_counts.get(k, 0) + 1
+        kind_options = sorted(kind_counts.items())
+        quiet_counts = sorted((k, n) for k, n in kind_counts.items() if k in QUIET_KINDS and k != kind)
+        shown_room = [i for i in shown_room if i['kind'] not in QUIET_KINDS or i['kind'] == kind]
+
         counts = {'error': 0, 'warning': 0}
         for iss in shown_room:
             counts[iss['severity']] = counts.get(iss['severity'], 0) + 1
@@ -4780,13 +4755,6 @@ class Root:
         for iss in shown_inv:
             inv_counts[iss['severity']] = inv_counts.get(iss['severity'], 0) + 1
         hidden_count = len(hidden_room) + len(hidden_inv)
-
-        # Per-kind counts across the SHOWN issue sets, for the dropdown.
-        kind_counts = {}
-        for iss in shown_room + shown_inv:
-            k = iss.get('kind') or 'unknown'
-            kind_counts[k] = kind_counts.get(k, 0) + 1
-        kind_options = sorted(kind_counts.items())
 
         shown_room = filter_issues(shown_room, severity, kind, needle)
         shown_inv = filter_issues(shown_inv, severity, kind, needle)
@@ -4832,6 +4800,7 @@ class Root:
             'severity': severity,
             'kind': kind,
             'kind_options': kind_options,
+            'quiet_counts': quiet_counts,
             'search': search,
             'message': message,
         }

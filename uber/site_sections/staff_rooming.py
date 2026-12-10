@@ -288,7 +288,7 @@ def _apply_grid_edits(session, ra, edit):
 
 # Room Issues findings that stop a grid save when an edit introduces them;
 # the rest of that report's findings come through as warnings.
-BLOCKING_AUDIT_KINDS = {'missing_dates', 'inverted_dates', 'too_short', 'out_of_range', 'empty_room',
+BLOCKING_AUDIT_KINDS = {'missing_dates', 'inverted_dates', 'out_of_range', 'closed_night',
                         'over_capacity', 'secured_without_payment', 'physical_double_booked'}
 # Covered by the grid's own batch-wide capacity checks, or allowed: people can hold several rooms.
 SKIPPED_AUDIT_KINDS = {'oversubscribed_partition', 'oversubscribed_inventory', 'partition_unconfigured',
