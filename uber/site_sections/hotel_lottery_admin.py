@@ -70,7 +70,7 @@ from uber.hotel.queries import (attendee_name_filter, attendee_search_results,
                                 clamp_page_size, occupancy_by_block_night, paginate)
 from uber.hotel.run_stats import lottery_run_stats
 from uber.hotel.waitlist import (WaitlistError, accept_waitlist_entry,
-                                 sweep_eligible, fulfill_waitlist)
+                                 sweep_eligible, fulfill_waitlist, waitlist_note)
 from uber.utils import (Order, check_csrf, get_page, listify, localized_now,
                         redirect_with_params, validate_model)
 
@@ -3731,7 +3731,7 @@ class Root:
                     raise HTTPRedirect(
                         'assign_room?id={}&message={}',
                         assignment.id,
-                        'Assignment saved.')
+                        'Assignment saved.' + waitlist_note(assignment))
 
         # Scope option lists to what the actor is allowed to see
         picker = _picker_context(session)
@@ -4180,7 +4180,7 @@ class Root:
                                'Inventory is required to add a room.')
 
         try:
-            create_room_assignment(
+            ra = create_room_assignment(
                 session,
                 attendee_id=app.attendee_id,
                 inventory_id=inventory_id,
@@ -4196,7 +4196,7 @@ class Root:
         except RoomAssignmentError as e:
             raise HTTPRedirect('form?id={}&message={}', application_id, e.message)
         session.commit()
-        raise HTTPRedirect('form?id={}&message={}', application_id, 'Room added.')
+        raise HTTPRedirect('form?id={}&message={}', application_id, 'Room added.' + waitlist_note(ra))
 
     def update_room_assignment(self, session, application_id, assignment_id,
                                csrf_token=None, **params):

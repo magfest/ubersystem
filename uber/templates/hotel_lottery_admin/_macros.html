@@ -238,6 +238,9 @@
   {%- if ra.assigned_check_in_date and ra.assigned_check_out_date -%}
     {{ ra.assigned_check_in_date|date("%a %b %-d") }}<br/>
     &rarr; {{ ra.assigned_check_out_date|date("%a %b %-d") }}
+    {%- if ra.is_waitlisted %}
+    <br/><small class="text-muted" title="Waitlisted nights">waitlisted {{ ra.waitlisted_gap_nights|map('date', '%a %-m/%-d')|join(', ') }}</small>
+    {%- endif -%}
   {%- elif missing -%}
     <span class="text-warning">{{ missing }}</span>
   {%- endif -%}
