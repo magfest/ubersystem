@@ -149,6 +149,26 @@ def _held_nights(ra):
     return ra.inventory_id, ra.partition_id, nights
 
 
+def _hold_core_nights(ra, held):
+    """Narrow a partitioned stay to the nights that must fit: those inside the
+    lottery's required nights and those it already held. Returns the full
+    stay when nights were set aside for the waitlist, else None."""
+    from uber.hotel.waitlist import core_stay
+
+    check_in, check_out = ra.assigned_check_in_date, ra.assigned_check_out_date
+    if not (ra.partition_id and ra.is_live and check_in and check_out):
+        return None
+    start, end = core_stay(check_in, check_out)
+    kept = sorted(n for n in held[2] if check_in <= n < check_out) \
+        if held[:2] == (ra.inventory_id, ra.partition_id) else []
+    if kept:
+        start, end = min(start, kept[0]), max(end, kept[-1] + timedelta(days=1))
+    if (start, end) == (check_in, check_out):
+        return None
+    ra.assigned_check_in_date, ra.assigned_check_out_date = start, end
+    return check_in, check_out
+
+
 @contextmanager
 def hotel_sourced_changes(session):
     """Room changes written inside come from the hotel's own file, so they
@@ -306,6 +326,10 @@ def create_room_assignment(session, *, attendee_id, inventory_id,
     so a partitioned assignment can never point outside its partition's
     blocks and corrupt the (partition, inventory) capacity accounting.
 
+    A partitioned stay must fit on its nights inside the lottery's required
+    nights; the nights outside them are confirmed where the partition has
+    room and waitlisted otherwise, like an attendee's own date change.
+
     Writes one partition audit row when partition_id is set, using
     `audit_description` or a generic default. Returns the new assignment.
     """
@@ -336,6 +360,10 @@ def create_room_assignment(session, *, attendee_id, inventory_id,
     check_in = parse_date_param(assigned_check_in_date, 'check-in')
     check_out = parse_date_param(assigned_check_out_date, 'check-out')
     validate_stay_dates(check_in, check_out)
+    held_ci, held_co = check_in, check_out
+    if partition_id and check_in and check_out:
+        from uber.hotel.waitlist import core_stay
+        held_ci, held_co = core_stay(check_in, check_out)
 
     ra = RoomAssignment(
         attendee_id=attendee_id,
@@ -346,8 +374,8 @@ def create_room_assignment(session, *, attendee_id, inventory_id,
                            else c.MANUAL),
         status=status if status is not None else c.ASSIGNED,
         payment_type=parse_payment_type(payment_type),
-        assigned_check_in_date=check_in,
-        assigned_check_out_date=check_out,
+        assigned_check_in_date=held_ci,
+        assigned_check_out_date=held_co,
         deposit_cutoff_date=parse_date_param(
             deposit_cutoff_date, 'deposit cutoff'),
         room_number=((room_number or '').strip() or None) if allow_room_number else None,
@@ -356,13 +384,17 @@ def create_room_assignment(session, *, attendee_id, inventory_id,
     check_partition_capacity(session, ra)
     session.add(ra)
     session.flush()
+    if (held_ci, held_co) != (check_in, check_out):
+        from uber.hotel.waitlist import resize_assignment
+        resize_assignment(session, ra, check_in, check_out)
 
     if partition_id:
+        from uber.hotel.waitlist import waitlist_note
         record_partition_audit(
             session, partition_id,
             action='assignment.created',
             description=f"{audit_description or 'Assigned room'}: "
-                        f"{ra.room_summary}",
+                        f"{ra.room_summary}.{waitlist_note(ra)}",
             target_type='assignment', target_id=ra.id,
             attendee_id=ra.attendee_id)
     return ra
@@ -419,6 +451,9 @@ def apply_room_assignment_edits(session, ra, params, *, audit_prefix, fail,
 
     `check_capacity=False` skips the partition capacity check, for batch
     callers that judge the whole batch with partition_overages instead.
+    Otherwise a partitioned stay's nights outside the lottery's required
+    nights are confirmed where there is room and waitlisted where there
+    isn't, as in create_room_assignment.
 
     Returns the user-facing result message; flushes (never commits - the
     caller owns the transaction) and writes one partition audit row
@@ -534,26 +569,34 @@ def apply_room_assignment_edits(session, ra, params, *, audit_prefix, fail,
             setattr(ra, field, raw or (None if nullable else ''))
 
     if changes and check_capacity:
+        requested = _hold_core_nights(ra, held)
         try:
             check_partition_capacity(session, ra, held)
         except RoomAssignmentError as e:
             session.expire(ra)
             fail(e.message)
+        if requested:
+            from uber.hotel.waitlist import resize_assignment
+            session.add(ra)
+            session.flush()
+            session.expire(ra, ['inventory'])
+            resize_assignment(session, ra, *requested)
 
     if changes:
+        from uber.hotel.waitlist import waitlist_note
         session.add(ra)
         if ra.partition_id:
             record_partition_audit(
                 session, ra.partition_id,
                 action='assignment.updated',
                 description=f"{audit_prefix} {', '.join(changes)}: "
-                            f"{ra.room_summary}",
+                            f"{ra.room_summary}.{waitlist_note(ra)}",
                 target_type='assignment', target_id=ra.id,
                 attendee_id=ra.attendee_id)
         if _GUEST_FACING_CHANGES.intersection(changes):
             notify_guest_of_room_change(session, ra)
         session.flush()
-        return f"Updated {', '.join(changes)}."
+        return f"Updated {', '.join(changes)}.{waitlist_note(ra)}"
     return 'No changes.'
 
 

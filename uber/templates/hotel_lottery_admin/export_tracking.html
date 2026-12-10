@@ -172,6 +172,7 @@
           <span class="badge bg-success">{{ upload.matched_count }}</span>
           <span class="badge bg-warning text-dark">{{ upload.ambiguous_count }}</span>
           <span class="badge bg-secondary">{{ upload.unmatched_count }}</span>
+          {% if upload.deleted_count %}<span class="badge bg-danger">{{ upload.deleted_count }}</span>{% endif %}
         {% endif %}
       </td>
       <td class="d-flex gap-1">
@@ -183,6 +184,53 @@
           <input type="hidden" name="status" value="ignored" />
           <button type="submit" class="btn btn-sm btn-outline-secondary">Ignore</button>
         </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h5 class="mt-4 mb-2">
+  Removed rooms the hotel never confirmed
+  {% if unconfirmed_gone %}<span class="badge bg-danger">{{ unconfirmed_gone|length }}</span>{% endif %}
+</h5>
+{% if not unconfirmed_gone %}
+<p class="text-muted small">Every room removed from a hotel that was sent it has the hotel's confirmation number.</p>
+{% else %}
+<p class="form-text">
+  A hotel was sent these rooms, which have since been deleted or moved to another hotel, but it
+  never gave us its confirmation number. Exports list them as deleted; make sure the hotel can
+  tell which of its bookings to cancel.
+</p>
+<table class="table table-sm align-middle">
+  <thead>
+    <tr>
+      <th>Hotel</th><th>Guest</th><th>Room</th><th>Our confirmation #</th><th>Room ID</th>
+      <th>Removed</th><th>Last sent</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for room in unconfirmed_gone %}
+    {% set b = room.booking %}
+    <tr>
+      <td>{{ room.last_export.hotel.name if room.last_export.hotel else (b.hotel or '-') }}</td>
+      <td>
+        {{ b.legal_first_name }} {{ b.legal_last_name }}
+        {% if b.email %}<div class="small text-muted">{{ b.email }}</div>{% endif %}
+      </td>
+      <td class="small">
+        {{ b.room_type or b.suite_type or 'Room' }}
+        <div class="text-muted">{{ b.check_in_date or '?' }} to {{ b.check_out_date or '?' }}</div>
+      </td>
+      <td class="small">{{ b.confirmation_num or '-' }}</td>
+      <td class="small"><code>{{ room.assignment_id }}</code></td>
+      <td class="small">
+        {% if room.moved_to %}Moved to {{ room.moved_to.inventory.hotel.name if room.moved_to.inventory and room.moved_to.inventory.hotel else 'another hotel' }}{% else %}Deleted{% endif %}
+        <div class="text-muted">{{ room.removed_at|datetime_local("%Y-%m-%d %H:%M %Z") }}</div>
+      </td>
+      <td class="small">
+        <a href="hotel_export_file?id={{ room.last_export.id }}">{{ room.last_export.exported_at|datetime_local("%Y-%m-%d %H:%M %Z") }}</a>
       </td>
     </tr>
     {% endfor %}

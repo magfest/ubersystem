@@ -238,6 +238,9 @@
   {%- if ra.assigned_check_in_date and ra.assigned_check_out_date -%}
     {{ ra.assigned_check_in_date|date("%a %b %-d") }}<br/>
     &rarr; {{ ra.assigned_check_out_date|date("%a %b %-d") }}
+    {%- if ra.is_waitlisted %}
+    <br/><small class="text-muted" title="Waitlisted nights">waitlisted {{ ra.waitlisted_gap_nights|map('date', '%a %-m/%-d')|join(', ') }}</small>
+    {%- endif -%}
   {%- elif missing -%}
     <span class="text-warning">{{ missing }}</span>
   {%- endif -%}
@@ -917,4 +920,61 @@
     <input type="hidden" name="return_to" value="{{ return_to }}" />
     <button type="submit" class="btn btn-sm btn-outline-danger">{{ label }}</button>
   </form>
+{% endmacro %}
+
+
+{# A room's audit log, from uber.hotel.assignment_log. #}
+{% macro audit_log_card(audit_log) %}
+<div class="card mt-4 mb-3" id="audit-log">
+  <div class="card-header py-2"><strong>Audit Log</strong>
+    <span class="text-muted small">- changes to this room, exports that listed it, and hotel files that named it</span>
+  </div>
+  <div class="table-responsive" style="max-height: 32rem; overflow-y: auto;">
+    <table class="table table-sm table-striped mb-0 small align-top">
+      <thead><tr><th>When</th><th>Who</th><th>Event</th><th>Details</th></tr></thead>
+      <tbody>
+      {% for event in audit_log %}
+        <tr>
+          <td class="text-nowrap">{{ event.at|datetime_local("%Y-%m-%d %H:%M:%S") }}</td>
+          <td>{{ event.who or '-' }}</td>
+          {% if event.kind == 'export' %}
+            <td class="text-nowrap"><span class="badge bg-info text-dark">Export</span>
+              {{ 'hotel portal pull' if event.source == 'api' else 'admin download' }}</td>
+            <td>
+              Sent to {{ event.entry.hotel.name if event.entry.hotel else 'the hotel' }}
+              {% if event.has_file %}in <a href="hotel_export_file?id={{ event.entry.id }}">{{ event.entry.filename or 'export file' }}</a>{% endif %}
+              {% if event.repeats %}
+                <div class="text-muted">Exported {{ event.repeats }} more time{{ event.repeats|pluralize }} with no change in between,
+                  most recently {{ event.latest|datetime_local("%Y-%m-%d %H:%M") }}.</div>
+              {% endif %}
+            </td>
+          {% elif event.kind == 'import' %}
+            <td class="text-nowrap"><span class="badge bg-warning text-dark">Import</span>
+              {{ 'hotel portal upload' if event.source == 'portal' else 'admin upload' }}</td>
+            <td>
+              Named in <a href="review_import?id={{ event.entry.id }}">{{ event.entry.filename or 'hotel file' }}</a>
+              <span class="text-muted">({{ event.status }})</span>
+            </td>
+          {% else %}
+            <td class="text-nowrap"><span class="badge bg-secondary">Change</span> {{ event.action }}
+              {% if event.import_file %}
+                <div><a href="review_import?id={{ event.import_file.id }}" class="text-muted">from {{ event.import_file.filename or 'hotel file' }}</a></div>
+              {% endif %}
+            </td>
+            <td>
+              {% for field, old, new in event.changes %}
+                <div><strong>{{ field }}:</strong> {{ old }} &rarr; {{ new }}</div>
+              {% endfor %}
+              {{ event.detail }}
+              {% if event.page %}<div class="text-muted">via {{ event.page }}</div>{% endif %}
+            </td>
+          {% endif %}
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="text-muted">Nothing recorded yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
 {% endmacro %}

@@ -2159,6 +2159,12 @@ class HotelImportFile(MagModel, table=True):
     matched_count: int = 0
     ambiguous_count: int = 0
     unmatched_count: int = 0
+    deleted_count: int = 0
+
+    @property
+    def row_count(self):
+        return ((self.matched_count or 0) + (self.ambiguous_count or 0)
+                + (self.unmatched_count or 0) + (self.deleted_count or 0))
 
     @property
     def effective_status(self):

@@ -70,7 +70,7 @@ from uber.hotel.queries import (attendee_name_filter, attendee_search_results,
                                 clamp_page_size, occupancy_by_block_night, paginate)
 from uber.hotel.run_stats import lottery_run_stats
 from uber.hotel.waitlist import (WaitlistError, accept_waitlist_entry,
-                                 sweep_eligible, fulfill_waitlist)
+                                 sweep_eligible, fulfill_waitlist, waitlist_note)
 from uber.utils import (Order, check_csrf, get_page, listify, localized_now,
                         redirect_with_params, validate_model)
 
@@ -1885,6 +1885,7 @@ class Root:
             timeline_hotel = all_hotels[0]
 
         from uber.hotel.exports import unprocessed_imports
+        from uber.hotel.hotel_view import unconfirmed_gone_rooms
         from uber.models.hotel import ImportMappingTemplate
 
         return {
@@ -1895,6 +1896,7 @@ class Root:
                          if timeline_hotel else []),
             'all_hotels': all_hotels,
             'pending_uploads': unprocessed_imports(session),
+            'unconfirmed_gone': unconfirmed_gone_rooms(session),
             'import_templates': session.query(ImportMappingTemplate).filter_by(
                 active=True).order_by(ImportMappingTemplate.name).all(),
         }
@@ -2159,8 +2161,7 @@ class Root:
         page_size = 50
 
         rows = list(record.parsed_rows or [])
-        total_rows = ((record.matched_count or 0) + (record.ambiguous_count or 0)
-                      + (record.unmatched_count or 0))
+        total_rows = record.row_count
         # Files above the storage cap keep only a slice in JSONB; anything
         # a filter or a later page might need comes from the file on disk.
         # Stored rows past the cap are hand matches, out of file order.
@@ -2169,10 +2170,14 @@ class Root:
             rows = mapping.full_parsed_rows(session, record)
 
         assignment_ids = {aid for row in rows for aid in row.get('assignment_ids', [])}
-        by_id = {}
+        by_id, deleted_by_id = {}, {}
         if assignment_ids:
             by_id = {str(ra.id): ra for ra in session.query(RoomAssignment).filter(
                 RoomAssignment.id.in_(assignment_ids)).all()}
+            if any(row.get('status') == 'deleted' for row in rows):
+                from uber.hotel.hotel_view import gone_rooms
+                deleted_by_id = {g.assignment_id: g for g in gone_rooms(session, record.hotel_id)
+                                 if g.assignment_id in assignment_ids}
 
         # The comparison is recomputed here rather than stored, so a value
         # synced a moment ago stops showing as changed.
@@ -2192,13 +2197,15 @@ class Root:
                 'mapped': row.get('mapped', {}),
                 'assignment': primary,
                 'candidates': [by_id[i] for i in ids if i in by_id],
+                'ids': ids,
+                'deleted_rooms': [deleted_by_id[i] for i in ids if i in deleted_by_id],
                 'diff': diff,
                 'changed': [d for d in diff if d['changed']],
             })
 
         if filter == 'changed':
             prepared = [r for r in prepared if r['changed']]
-        elif filter in ('ambiguous', 'unmatched', 'matched'):
+        elif filter in ('ambiguous', 'unmatched', 'matched', 'deleted'):
             prepared = [r for r in prepared if r['status'] == filter]
 
         total = len(prepared)
@@ -2208,6 +2215,19 @@ class Root:
         page_count = max(1, (total + page_size - 1) // page_size)
         page_num = min(page_num, page_count)
         window = prepared[(page_num - 1) * page_size:page_num * page_size]
+
+        from uber.hotel.hotel_view import room_id_context, tracked_room
+        for row in window:
+            if row['status'] == 'deleted':
+                # Gone from a hotel never sent it: what its tracked deletion says.
+                found = {room.assignment_id for room in row['deleted_rooms']}
+                row['deleted_rooms'] += [room for room in (
+                    tracked_room(session, i) for i in row['ids'] if i not in found) if room]
+            room_id = row['mapped'].get('match.assignment_id')
+            context = room_id_context(session, room_id) if room_id else None
+            if context and row['status'] != 'deleted' and not (
+                    context[0] == 'room' and context[1] in row['candidates']):
+                row['room_context'] = context
 
         return {
             'record': record,
@@ -2220,6 +2240,7 @@ class Root:
                 'matched': record.matched_count,
                 'ambiguous': record.ambiguous_count,
                 'unmatched': record.unmatched_count,
+                'deleted': record.deleted_count,
             },
             'import_templates': session.query(ImportMappingTemplate).filter_by(
                 active=True).order_by(ImportMappingTemplate.name).all(),
@@ -3710,7 +3731,7 @@ class Root:
                     raise HTTPRedirect(
                         'assign_room?id={}&message={}',
                         assignment.id,
-                        'Assignment saved.')
+                        'Assignment saved.' + waitlist_note(assignment))
 
         # Scope option lists to what the actor is allowed to see
         picker = _picker_context(session)
@@ -4159,7 +4180,7 @@ class Root:
                                'Inventory is required to add a room.')
 
         try:
-            create_room_assignment(
+            ra = create_room_assignment(
                 session,
                 attendee_id=app.attendee_id,
                 inventory_id=inventory_id,
@@ -4175,7 +4196,7 @@ class Root:
         except RoomAssignmentError as e:
             raise HTTPRedirect('form?id={}&message={}', application_id, e.message)
         session.commit()
-        raise HTTPRedirect('form?id={}&message={}', application_id, 'Room added.')
+        raise HTTPRedirect('form?id={}&message={}', application_id, 'Room added.' + waitlist_note(ra))
 
     def update_room_assignment(self, session, application_id, assignment_id,
                                csrf_token=None, **params):
@@ -4246,6 +4267,32 @@ class Root:
     # editor for rooms in the context of an application; this page is
     # the canonical "edit this specific room" surface, reachable from
     # the cross-section Rooms list.
+
+    def room_history(self, session, id='', message=''):
+        """What is left of a room that no longer exists: its tracked
+        deletion, and its audit log of changes, exports and hotel files."""
+        from types import SimpleNamespace
+        from uuid import UUID
+        from uber.hotel.assignment_log import assignment_audit_log
+        from uber.hotel.hotel_view import tracked_room
+
+        try:
+            id = str(UUID(str(id).strip()))
+        except ValueError:
+            raise HTTPRedirect('rooms?message={}', 'Room not found.')
+        if session.get(RoomAssignment, id):
+            raise HTTPRedirect('edit_room_assignment?id={}', id)
+        room = tracked_room(session, id)
+        audit_log = assignment_audit_log(session, SimpleNamespace(id=id))
+        if not room and not audit_log:
+            raise HTTPRedirect('rooms?message={}', 'Nothing is recorded about that room.')
+        return {
+            'room_id': id,
+            'room': room,
+            'attendee': session.get(Attendee, room.attendee_id) if room and room.attendee_id else None,
+            'audit_log': audit_log,
+            'message': message,
+        }
 
     def edit_room_assignment(self, session, id, message=''):
         ra = session.query(RoomAssignment).get(id)

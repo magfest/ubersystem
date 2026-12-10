@@ -157,6 +157,8 @@ def booking_dict(ra, app):
         'status': ra.status_label if hasattr(ra, 'status_label') else ra.status,
         # Cancelled or expired: the hotel should release the room.
         'is_cancelled': not ra.is_live,
+        # Only rooms gone from the hotel are (uber.hotel.hotel_view).
+        'is_deleted': False,
         'hotel': hotel.name if hotel else '',
         'hotel_id': str(inv.hotel_id) if inv and inv.hotel_id else None,
         # Which carve-out the room came from, and the hotel's billing account
@@ -296,11 +298,13 @@ def booking_export_data(session, hotel_id):
                 LotteryApplication.id.in_(app_ids)).all():
             apps_by_id[app.id] = app
 
+    bookings = [booking_dict(ra, apps_by_id.get(ra.lottery_application_id)) for ra in assignments]
+    from uber.hotel.hotel_view import earlier_bookings
+    bookings += earlier_bookings(session, str(hotel.id))
+
     rows = []
-    for ra in assignments:
-        app = apps_by_id.get(ra.lottery_application_id)
-        d = booking_dict(ra, app)
-        row = booking_row(ra, app, d)
+    for d in bookings:
+        row = booking_row(None, None, d)
 
         # Guest columns: everyone sleeping in the room except the
         # booker, who already has their own columns - booking_dict's

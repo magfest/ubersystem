@@ -44,13 +44,15 @@
       <span class="badge bg-success">{{ counts.matched }} matched</span>
       <span class="badge bg-warning text-dark">{{ counts.ambiguous }} ambiguous</span>
       <span class="badge bg-secondary">{{ counts.unmatched }} unmatched</span>
+      {% if counts.deleted %}<span class="badge bg-danger">{{ counts.deleted }} deleted</span>{% endif %}
     </div>
   </div>
 </div>
 
 <div class="d-flex gap-2 mb-3 align-items-center flex-wrap">
   {% for key, label in [('all', 'All rows'), ('changed', 'With changes'),
-                        ('ambiguous', 'Ambiguous'), ('unmatched', 'Unmatched')] %}
+                        ('ambiguous', 'Ambiguous'), ('unmatched', 'Unmatched'),
+                        ('deleted', 'Deleted rooms')] if key != 'deleted' or counts.deleted %}
     <a href="review_import?id={{ record.id }}&filter={{ key }}"
        class="btn btn-sm {{ 'btn-primary' if filter == key else 'btn-outline-secondary' }}">{{ label }}</a>
   {% endfor %}
@@ -114,11 +116,28 @@
       </strong>
       <span class="small text-muted ms-2">{{ row.mapped.get('attendee.email') or row.mapped.get('match.email') or row.source.get('email', '') }}</span>
     </div>
-    <span class="badge bg-{{ 'success' if row.status == 'matched' else ('warning text-dark' if row.status == 'ambiguous' else 'secondary') }}">
+    <span class="badge bg-{{ {'matched': 'success', 'ambiguous': 'warning text-dark', 'deleted': 'danger'}.get(row.status, 'secondary') }}">
       {{ row.status }}
     </span>
   </div>
   <div class="card-body py-2">
+
+    {% if row.room_context %}
+      {% set kind, found = row.room_context %}
+      <div class="alert alert-info py-1 px-2 small mb-2">
+        {% if kind == 'room' %}
+          This row's room ID is our
+          <a href="edit_room_assignment?id={{ found.id }}">{{ found.room_summary }}</a>
+          ({{ found.inventory.hotel.name if found.inventory and found.inventory.hotel else 'no hotel' }}),
+          which is not one of this hotel's rooms.
+        {% elif kind == 'history' %}
+          This row's room ID <code>{{ found }}</code> is a room we no longer have.
+          <a href="room_history?id={{ found }}">See what we know about it</a>.
+        {% else %}
+          We have no record of this row's room ID <code>{{ found }}</code>.
+        {% endif %}
+      </div>
+    {% endif %}
 
     {% if row.status == 'unmatched' %}
       <p class="form-text">
@@ -129,6 +148,24 @@
           <span class="me-2"><span class="text-muted">{{ key }}:</span> <code>{{ value }}</code></span>
         {% endfor %}
       </div>
+
+    {% elif row.status == 'deleted' %}
+      <p class="form-text mb-1">
+        This row is for a room that is no longer one of this hotel's rooms, so there is
+        nothing to apply. If the guest has another room, match the row to it below.
+      </p>
+      {% for room in row.deleted_rooms %}
+      <div class="small text-muted">
+        {{ room.summary }} &middot;
+        {% if room.moved_to %}moved to
+          <a href="edit_room_assignment?id={{ room.moved_to.id }}">{{ room.moved_to.room_summary }}</a>
+        {% else %}<a href="room_history?id={{ room.assignment_id }}">deleted</a>{% endif %}
+        {{ room.removed_at|datetime_local("%Y-%m-%d %H:%M %Z") }}
+        {% if room.removed_by %}by {{ room.removed_by }}{% endif %}
+        &middot; <code>{{ room.assignment_id }}</code>
+        {% if not room.last_export %}&middot; this hotel was never sent it{% endif %}
+      </div>
+      {% endfor %}
 
     {% elif row.status == 'ambiguous' %}
       <p class="form-text">

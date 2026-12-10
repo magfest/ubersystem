@@ -161,3 +161,140 @@ def test_owner_update_assignment_refused_when_full(session, partition_admin, ful
                           assigned_check_in_date=FRI.isoformat())
     assert 'booked' in url
     assert ra.assigned_check_in_date == SAT
+
+
+# ---------------------------------------------------------------------------
+# nights outside the lottery's required nights
+# ---------------------------------------------------------------------------
+
+THU, MON = date(2027, 1, 7), date(2027, 1, 11)
+
+
+@pytest.fixture
+def core_fri_to_sun(monkeypatch):
+    from datetime import datetime
+    monkeypatch.setattr(c, 'HOTEL_LOTTERY_CHECKIN_END', datetime(2027, 1, 8))
+    monkeypatch.setattr(c, 'HOTEL_LOTTERY_CHECKOUT_START', datetime(2027, 1, 10))
+
+
+@pytest.fixture
+def shoulder_block(session):
+    """A partition with 2 rooms of a block that has 1 room on Thursday."""
+    from uber.models.hotel import InventoryNightQuantity
+    inv = make_inventory(session, make_hotel(session), quantity=10)
+    session.add(InventoryNightQuantity(inventory_id=inv.id, night_date=THU, quantity=1))
+    session.flush()
+    session.refresh(inv)
+    partition = make_partition(session)
+    make_partition_block(session, partition, inv, 2)
+    return inv, partition
+
+
+def test_free_shoulder_nights_are_confirmed(session, no_cherrypy_session, core_fri_to_sun, shoulder_block):
+    inv, partition = shoulder_block
+
+    ra = _create(session, inv, partition, THU, MON)
+    assert (ra.assigned_check_in_date, ra.assigned_check_out_date) == (THU, MON)
+    assert not ra.is_waitlisted
+
+
+def test_full_shoulder_nights_are_waitlisted(session, no_cherrypy_session, core_fri_to_sun, shoulder_block):
+    from uber.hotel.waitlist import waitlist_note
+    from uber.models.hotel import PartitionAuditLog
+    inv, partition = shoulder_block
+    make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                    check_in=THU, check_out=FRI)
+
+    ra = _create(session, inv, partition, THU, MON)
+    assert (ra.assigned_check_in_date, ra.assigned_check_out_date) == (FRI, MON)
+    assert ra.waitlisted_gap_nights == [THU] and ra.waitlist_started_at
+    assert waitlist_note(ra) == ' Waitlisted: Thu 1/7.'
+    session.flush()
+    audit = session.query(PartitionAuditLog).filter_by(target_id=ra.id).one()
+    assert audit.description.endswith('Waitlisted: Thu 1/7.')
+
+
+def test_a_queued_room_keeps_its_place_on_a_shoulder_night(session, no_cherrypy_session, core_fri_to_sun,
+                                                           shoulder_block):
+    inv, partition = shoulder_block
+    queued = make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                             status=c.SECURED, check_in=FRI, check_out=SUN)
+    queued.waitlisted_check_in_date = THU
+    session.flush()
+
+    ra = _create(session, inv, partition, THU, SUN)
+    assert ra.assigned_check_in_date == FRI and ra.waitlisted_gap_nights == [THU]
+
+
+def test_required_nights_must_still_fit(session, no_cherrypy_session, core_fri_to_sun, full_partition):
+    inv, partition = full_partition
+
+    with pytest.raises(RoomAssignmentError):
+        _create(session, inv, partition, THU, SUN)
+
+
+def test_a_stay_outside_the_required_nights_must_fit_whole(session, no_cherrypy_session, core_fri_to_sun,
+                                                           shoulder_block):
+    inv, partition = shoulder_block
+    make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                    check_in=THU, check_out=FRI)
+
+    with pytest.raises(RoomAssignmentError):
+        _create(session, inv, partition, THU, FRI)
+
+
+def test_the_sweep_fills_a_master_bill_room_when_the_night_frees_up(session, no_cherrypy_session,
+                                                                    core_fri_to_sun, shoulder_block):
+    from uber.hotel.waitlist import fulfill_waitlist
+    inv, partition = shoulder_block
+    holder = make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                             check_in=THU, check_out=FRI)
+    carded = _create(session, inv, partition, THU, SUN, payment_type='credit_card')
+    ra = _create(session, inv, partition, THU, SUN, payment_type='masterbill')
+    assert ra.waitlisted_gap_nights == [THU] and not ra.require_cc
+
+    holder.status = c.CANCELLED
+    session.flush()
+    fulfill_waitlist(session, inventory_id=inv.id)
+
+    # The carded room is ahead in the queue but waits for its card.
+    assert carded.assigned_check_in_date == FRI and carded.waitlisted_gap_nights == [THU]
+    assert ra.assigned_check_in_date == THU and not ra.is_waitlisted
+
+
+def test_extending_into_a_full_shoulder_night_waitlists_it(session, no_cherrypy_session, core_fri_to_sun,
+                                                           shoulder_block):
+    inv, partition = shoulder_block
+    make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                    check_in=THU, check_out=FRI)
+    ra = _create(session, inv, partition, FRI, SUN)
+
+    message = _edit(session, ra, assigned_check_in_date=THU.isoformat(), assigned_check_out_date=MON.isoformat())
+    assert (ra.assigned_check_in_date, ra.assigned_check_out_date) == (FRI, MON)
+    assert ra.waitlisted_gap_nights == [THU]
+    assert message == 'Updated check-in, check-out. Waitlisted: Thu 1/7.'
+
+
+def test_an_edit_keeps_shoulder_nights_the_room_already_holds(session, no_cherrypy_session, core_fri_to_sun,
+                                                              shoulder_block):
+    inv, partition = shoulder_block
+    ra = _create(session, inv, partition, THU, SUN)
+    queued = make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                             status=c.SECURED, check_in=FRI, check_out=SUN)
+    queued.waitlisted_check_in_date = THU
+    session.flush()
+
+    _edit(session, ra, assigned_check_out_date=MON.isoformat())
+    assert (ra.assigned_check_in_date, ra.assigned_check_out_date) == (THU, MON)
+    assert not ra.is_waitlisted
+
+
+def test_extending_into_a_full_required_night_is_still_refused(session, no_cherrypy_session, core_fri_to_sun,
+                                                               full_partition):
+    inv, partition = full_partition
+    ra = make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                         check_in=SAT, check_out=SUN)
+
+    with pytest.raises(RoomAssignmentError):
+        _edit(session, ra, assigned_check_in_date=THU.isoformat())
+    assert ra.assigned_check_in_date == SAT

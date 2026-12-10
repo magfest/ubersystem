@@ -376,6 +376,18 @@ class BookingIndex:
             if confirmation:
                 self.by_confirmation.setdefault(confirmation, []).append(ra_id)
 
+        # Rooms the hotel was sent that are gone from it answer only to the
+        # numbers that named them.
+        from uber.hotel.hotel_view import gone_rooms
+        self._session, self._tracked = session, {}
+        self.deleted, self.deleted_by_number = set(), {}
+        for gone in gone_rooms(session, hotel_id):
+            self.deleted.add(gone.assignment_id)
+            for key, number in (('confirmation_num', gone.booking.get('confirmation_num')),
+                                ('hotel_confirmation_number', gone.hotel_number)):
+                if number:
+                    _add(self.deleted_by_number.setdefault(key, {}), str(number), gone.assignment_id)
+
         wanted = {i for i in inventory_ids.values() if i}
         names = {inv.id: (inv.display_name or '').lower()
                  for inv in (session.query(HotelRoomInventory).filter(
@@ -420,6 +432,8 @@ class BookingIndex:
         room_id = (mapped.get('match.assignment_id') or '').strip().lower()
         if room_id in self.check_in:
             return [room_id], 'matched', self._via(room_id, mapped)
+        if room_id in self.deleted or self._tracked_deletion(room_id):
+            return [room_id], 'deleted', ''
 
         our_number = mapped.get('match.confirmation_num', '').strip()
         if our_number and our_number in self.by_our_number:
@@ -429,6 +443,11 @@ class BookingIndex:
         exact = self.by_confirmation.get(confirmation, []) if confirmation else []
         if exact:
             return list(exact), 'matched' if len(exact) == 1 else 'ambiguous', ''
+
+        for key, number in (('confirmation_num', our_number), ('hotel_confirmation_number', confirmation)):
+            gone = self.deleted_by_number.get(key, {}).get(number) if number else None
+            if gone:
+                return list(gone), 'deleted', ''
 
         candidates, via = [], ''
         for roommates, (by_email, by_name) in enumerate(self.people):
@@ -442,6 +461,16 @@ class BookingIndex:
 
         candidates = self._narrow(list(candidates), mapped)
         return candidates, 'matched' if len(candidates) == 1 else 'ambiguous', via
+
+    def _tracked_deletion(self, room_id):
+        """Whether our room ID names a room whose deletion was tracked, though
+        this hotel was never sent it."""
+        if not room_id:
+            return False
+        if room_id not in self._tracked:
+            from uber.hotel.hotel_view import tracked_room
+            self._tracked[room_id] = tracked_room(self._session, room_id) is not None
+        return self._tracked[room_id]
 
     def _via(self, ra_id, mapped):
         """'roommate' when the row's guest is one of the room's roommates
@@ -498,10 +527,16 @@ def match_row_detail(session, mapped, hotel_id=None):
     """(assignments, status, via) for one mapped row.
 
     status is 'matched' for exactly one candidate, 'ambiguous' for several,
-    and 'unmatched' for none. Precedence runs from the most reliable key
-    down: our room ID identifies that one room, our own confirmation number
-    identifies every room on its booking, an acknowledgement number we
-    already recorded identifies a booking outright, then email, then name, each narrowed by room type and check-in
+    'deleted' when the row names only rooms gone from the hotel, and
+    'unmatched' for none. A room is gone when the hotel was sent it and it
+    has since been deleted or moved to another hotel, or when the row's room
+    ID is one whose deletion was tracked.
+
+    Precedence runs from the most reliable key down: our room ID identifies
+    that one room, our own confirmation number identifies every room on its
+    booking, an acknowledgement number we already recorded identifies a
+    booking outright, and failing a live room any of those three can name a
+    gone one; then email, then name, each narrowed by room type and check-in
     date when the row carries them. The room's leader is tried before its
     roommates; via is 'roommate' when only a roommate fit, so callers know
     the row's guest details are not the leader's.
@@ -598,6 +633,8 @@ def assign_row(session, record, row_index, ra):
             record.ambiguous_count = max(0, record.ambiguous_count - 1)
         elif previous_status == 'unmatched':
             record.unmatched_count = max(0, record.unmatched_count - 1)
+        elif previous_status == 'deleted':
+            record.deleted_count = max(0, record.deleted_count - 1)
     session.add(record)
     return True
 
@@ -776,7 +813,7 @@ def enum_choices(session):
 
 
 def counts_for(rows):
-    counts = {'matched': 0, 'ambiguous': 0, 'unmatched': 0}
+    counts = {'matched': 0, 'ambiguous': 0, 'unmatched': 0, 'deleted': 0}
     for row in rows:
         counts[row['status']] = counts.get(row['status'], 0) + 1
     return counts
@@ -824,6 +861,7 @@ def prepare_import_review(session, record, raw, filename, template_id='',
     record.matched_count = counts['matched']
     record.ambiguous_count = counts['ambiguous']
     record.unmatched_count = counts['unmatched']
+    record.deleted_count = counts['deleted']
     session.add(record)
 
     return {'total': len(rows), 'template_name': template.name, 'counts': counts}
@@ -834,9 +872,7 @@ def full_parsed_rows(session, record):
     when the frozen JSONB was capped at STORED_ROW_CAP. Falls back to the
     stored slice when the file is gone or no longer readable."""
     stored = list(record.parsed_rows or [])
-    total = ((record.matched_count or 0) + (record.ambiguous_count or 0)
-             + (record.unmatched_count or 0))
-    if len(stored) >= total:
+    if len(stored) >= record.row_count:
         return stored
     if not record.filepath or not os.path.exists(record.filepath):
         return stored
