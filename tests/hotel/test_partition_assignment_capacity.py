@@ -260,3 +260,41 @@ def test_the_sweep_fills_a_master_bill_room_when_the_night_frees_up(session, no_
     # The carded room is ahead in the queue but waits for its card.
     assert carded.assigned_check_in_date == FRI and carded.waitlisted_gap_nights == [THU]
     assert ra.assigned_check_in_date == THU and not ra.is_waitlisted
+
+
+def test_extending_into_a_full_shoulder_night_waitlists_it(session, no_cherrypy_session, core_fri_to_sun,
+                                                           shoulder_block):
+    inv, partition = shoulder_block
+    make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                    check_in=THU, check_out=FRI)
+    ra = _create(session, inv, partition, FRI, SUN)
+
+    message = _edit(session, ra, assigned_check_in_date=THU.isoformat(), assigned_check_out_date=MON.isoformat())
+    assert (ra.assigned_check_in_date, ra.assigned_check_out_date) == (FRI, MON)
+    assert ra.waitlisted_gap_nights == [THU]
+    assert message == 'Updated check-in, check-out. Waitlisted: Thu 1/7.'
+
+
+def test_an_edit_keeps_shoulder_nights_the_room_already_holds(session, no_cherrypy_session, core_fri_to_sun,
+                                                              shoulder_block):
+    inv, partition = shoulder_block
+    ra = _create(session, inv, partition, THU, SUN)
+    queued = make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                             status=c.SECURED, check_in=FRI, check_out=SUN)
+    queued.waitlisted_check_in_date = THU
+    session.flush()
+
+    _edit(session, ra, assigned_check_out_date=MON.isoformat())
+    assert (ra.assigned_check_in_date, ra.assigned_check_out_date) == (THU, MON)
+    assert not ra.is_waitlisted
+
+
+def test_extending_into_a_full_required_night_is_still_refused(session, no_cherrypy_session, core_fri_to_sun,
+                                                               full_partition):
+    inv, partition = full_partition
+    ra = make_assignment(session, make_attendee(session), inventory=inv, partition_id=partition.id,
+                         check_in=SAT, check_out=SUN)
+
+    with pytest.raises(RoomAssignmentError):
+        _edit(session, ra, assigned_check_in_date=THU.isoformat())
+    assert ra.assigned_check_in_date == SAT
