@@ -1199,6 +1199,9 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
 
     @property
     def attendance_type(self):
+        if len(c.FORMATTED_ATTENDANCE_TYPES) <= 1:
+            # c.SINGLE_DAY is not defined in this case
+            return c.WEEKEND
         return c.SINGLE_DAY if self.badge_type == c.ONE_DAY_BADGE or self.is_presold_oneday else c.WEEKEND
 
     @property
