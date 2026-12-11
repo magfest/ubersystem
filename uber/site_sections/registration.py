@@ -1597,8 +1597,9 @@ class Root:
         forms = load_forms(params, attendee, ['PersonalInfo', 'AdminBadgeExtras', 'AdminConsents', 'AdminStaffingInfo',
                                               'AdminBadgeFlags', 'BadgeAdminNotes', 'OtherInfo'])
 
-        for form in forms.values():
-            form.populate_obj(attendee, is_admin=True)
+        if cherrypy.request.method == 'POST':
+            for form in forms.values():
+                form.populate_obj(attendee, is_admin=True)
 
         return_dict = {
             'message': message,
