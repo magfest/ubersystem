@@ -76,7 +76,6 @@ class Root:
         else:
             raise HTTPRedirect('index?attendee_id={}', kwargs.get('attendee_id', ''))
 
-    @requires_account(Attendee)
     def index(self, session, **params):
         attendee = _model_for_id(session, Attendee, params.get('attendee_id', None))
 
@@ -89,7 +88,6 @@ class Root:
             'attendee_id': params.get('attendee_id'),
             }
 
-    @requires_account(Attendee)
     def features(self, session, id=None, slug=None, **params):
         attendee = _model_for_id(session, Attendee, params.get('attendee_id', None))
 
@@ -117,7 +115,6 @@ class Root:
             'attendee_id': params.get('attendee_id'),
         }
 
-    @requires_account(Attendee)
     def events(self, session, id=None, slug=None, feature=None, **params):
         attendee = _model_for_id(session, Attendee, params.get('attendee_id', None))
         
@@ -175,7 +172,6 @@ class Root:
                 attendee.attraction_signups,
                 key=lambda s: s.event.checkin_start_time)}
 
-    @requires_account()
     @ajax
     def verify_badge_num(self, session, badge_num, **params):
         attendee = _attendee_for_badge_num(session, badge_num)
@@ -189,7 +185,6 @@ class Root:
             'first_name': attendee.first_name,
             'badge_num': attendee.badge_num}
 
-    @requires_account()
     @ajax
     def signup_for_event(self, session, id, badge_num='', first_name='',
                          last_name='', email='', zip_code='', **params):
