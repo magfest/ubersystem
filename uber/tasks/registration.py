@@ -193,12 +193,13 @@ def check_unassigned_volunteers():
             unassigned = session.query(Attendee).filter(
                 Attendee.is_valid == True,  # noqa: E712
                 Attendee.staffing == True,  # noqa: E712
-                Attendee.badge_status != c.REFUNDED_STATUS,
                 Attendee.is_unassigned == False,  # noqa: E712
-                not_(Attendee.dept_memberships.any())).order_by(Attendee.full_name).all()  # noqa: E712
+                not_(Attendee.dept_memberships.any())).order_by(Attendee.full_name) # noqa: E712
+            unassigned_dict = [attendee.to_dict(Attendee.to_dict_default_attrs + ['full_name', 'badge', 'group']) for attendee in unassigned]
             subject = c.EVENT_NAME + ' Unassigned Volunteer Report for ' + localized_now().strftime('%Y-%m-%d')
             if unassigned and session.no_email(subject):
-                EmailService.queue_email(session, 'daily_unassigned_report', to=c.VOLUNTEER_EMAIL)
+                EmailService.queue_email(session, 'daily_unassigned_report', to=c.VOLUNTEER_EMAIL,
+                                         subject=subject, data={'unassigned': unassigned_dict})
 
 
 @celery.schedule(timedelta(minutes=5))
