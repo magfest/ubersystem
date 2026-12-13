@@ -167,7 +167,7 @@ class Root:
                 'programming error or a malicious actor.'
             )
             cherrypy.response.status = 403
-            return HTTPRedirect(
+            raise HTTPRedirect(
                 f'edit?id={id}&message=Applications may not be cancelled.'
             )
         if c.AFTER_MARKETPLACE_CANCEL_DEADLINE:
