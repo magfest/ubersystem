@@ -160,6 +160,16 @@ class Root:
         }
 
     def cancel(self, session, id):
+        if not c.MARKETPLACE_CANCEL_DEADLINE:
+            log.warning(
+                f'{id} attempted to cancel their application, but this ' +
+                'functionality is not enabled. This is either a ' +
+                'programming error or a malicious actor.'
+            )
+            cherrypy.response.status = 403
+            return HTTPRedirect(
+                f'edit?id={id}&message=Applications may not be cancelled.'
+            )
         if c.AFTER_MARKETPLACE_CANCEL_DEADLINE:
             raise HTTPRedirect('edit?id={}&message={}', id,
                                f"Please contact us at {email_only(c.ARTIST_MARKETPLACE_EMAIL)} "
