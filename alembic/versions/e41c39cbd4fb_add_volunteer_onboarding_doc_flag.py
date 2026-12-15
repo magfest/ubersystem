@@ -1,7 +1,7 @@
 """Add volunteer onboarding doc flag
 
 Revision ID: e41c39cbd4fb
-Revises: c4d7a1e93b52
+Revises: e3a9c6d2f714
 Create Date: 2026-11-24 16:55:11.353352
 
 """
@@ -9,7 +9,7 @@ Create Date: 2026-11-24 16:55:11.353352
 
 # revision identifiers, used by Alembic.
 revision = 'e41c39cbd4fb'
-down_revision = 'c4d7a1e93b52'
+down_revision = 'e3a9c6d2f714'
 branch_labels = None
 depends_on = None
 
