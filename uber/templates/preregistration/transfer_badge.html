@@ -4,8 +4,44 @@
 {% set title_text = "Transfer Your " ~ c.EVENT_NAME ~ " Registration" %}
 {% block content %}
 
+{% if blocked %}
 <div class="card">
   <div class="card-body">
+    <h2>Before You Can Transfer {{ old.full_name }}'s Badge</h2>
+    <p>
+      {% if old.transfer_action_links %}Hotel rooms and hotel lottery entries cannot be transferred with a badge.{% endif %}
+      Before you can transfer this badge, please {{ old.transferable_actions|readable_join }}.
+    </p>
+    {% for note in old.transfer_action_notes %}
+    <div class="alert alert-warning">{{ note }}</div>
+    {% endfor %}
+    <p>
+      {% for label, url in old.transfer_action_links %}
+      <a href="{{ url }}" class="btn btn-primary">{{ label }}</a>
+      {% endfor %}
+      <a href="confirm?id={{ old.id }}" class="btn btn-outline-secondary">Back to My Badge</a>
+    </p>
+    <p class="mb-0">
+      Once that is done, come back to this page to transfer the badge.
+      Contact us at {{ c.BADGE_TRANSFERS_EMAIL|email_only|email_to_link }} if you have any questions.
+    </p>
+  </div>
+</div>
+{% else %}
+<div class="card">
+  <div class="card-body">
+    {% set transfer_confirm = "Transfer " ~ old.full_name ~ "'s badge? This cannot be undone: " ~ old.first_name
+        ~ " will no longer have a badge for " ~ c.EVENT_NAME ~ "."
+        ~ ((" This also gives up: " ~ old.hotel_transfer_losses|join(" ")) if old.hotel_transfer_losses else "") %}
+    {% if old.hotel_transfer_losses %}
+    <div class="alert alert-warning" id="hotel-transfer-losses">
+      <strong>Transferring this badge also gives up the following.</strong>
+      The new badge holder does not receive it, and it cannot be undone.
+      <ul class="mb-0">
+        {% for loss in old.hotel_transfer_losses %}<li>{{ loss }}</li>{% endfor %}
+      </ul>
+    </div>
+    {% endif %}
     <div class="alert alert-info">
       <p><em><strong>Want to transfer your badge{% if c.ATTENDEE_ACCOUNTS_ENABLED %} to another account,{% endif %} without exchanging personal information?</strong></em></p>
       <p>
@@ -13,7 +49,8 @@
         <code style="user-select: all;">{{ c.URL_BASE }}/preregistration/start_badge_transfer?code={{ old.transfer_code }}</code>
       </p>
       <p>Once they fill out the form and send you their transfer code, enter it below to complete the transfer.</p>
-      <form method="post" class="d-flex gap-2" action="complete_badge_transfer">
+      <form method="post" class="d-flex gap-2" action="complete_badge_transfer"
+            onsubmit="return confirm({{ transfer_confirm|tojson|forceescape }});">
         <div><input type="text" class="form-control" name="code" placeholder="XXX-XXX-XXX" /></div>
         <div>
           <input type="hidden" name="id" value="{{ old.id }}" />
@@ -120,7 +157,8 @@
 
       <div class="form-group">
         <div class="col-sm-6 col-sm-offset-3">
-          <button type="submit" class="btn btn-primary" id="updateButton">Transfer This Badge</button>
+          <button type="submit" class="btn btn-primary" id="updateButton"
+                  onclick="return confirm({{ transfer_confirm|tojson|forceescape }});">Transfer This Badge</button>
         </div>
       </div>
 
@@ -128,4 +166,5 @@
   </div>
 </div>
 
+{% endif %}
 {% endblock %}

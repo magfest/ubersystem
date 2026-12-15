@@ -17,7 +17,7 @@ import os
 import re
 from datetime import datetime
 
-from sqlalchemy import and_, or_
+from sqlalchemy import or_
 
 from uber.config import c
 from uber.hotel.service import hotel_sourced_changes, queue_confirmation_updated_email
@@ -28,11 +28,13 @@ log = logging.getLogger(__name__)
 # booking a row refers to.
 TARGET_FIELDS = [
     {'key': 'match.ignore', 'label': 'Ignore this column', 'kind': 'text'},
+    {'key': 'match.assignment_id', 'label': 'Match on: our room ID', 'kind': 'text'},
+    {'key': 'match.confirmation_num', 'label': 'Match on: our confirmation number', 'kind': 'text'},
     {'key': 'match.email', 'label': 'Match on: email', 'kind': 'text'},
     {'key': 'match.first_name', 'label': 'Match on: first name', 'kind': 'text'},
     {'key': 'match.last_name', 'label': 'Match on: last name', 'kind': 'text'},
     {'key': 'match.pattern', 'label': 'Match on: combined name (pattern)', 'kind': 'pattern'},
-    {'key': 'match.room_type', 'label': 'Match on: room type', 'kind': 'enum:room_type'},
+    {'key': 'match.room_type', 'label': 'Room type', 'kind': 'enum:room_type'},
     {'key': 'assignment.hotel_confirmation_number',
      'label': 'Acknowledgement / confirmation number', 'kind': 'text'},
     {'key': 'assignment.cancellation_confirmation_number',
@@ -42,7 +44,7 @@ TARGET_FIELDS = [
     {'key': 'assignment.room_number', 'label': 'Room number', 'kind': 'text'},
     {'key': 'assignment.special_requests', 'label': 'Special requests', 'kind': 'text'},
     {'key': 'assignment.hotel_rewards_number', 'label': 'Rewards number', 'kind': 'text'},
-    {'key': 'attendee.email', 'label': 'Guest email', 'kind': 'text'},
+    {'key': 'attendee.email', 'label': 'Guest email (match only)', 'kind': 'text'},
     {'key': 'attendee.hotel_first_name', 'label': 'Guest first name', 'kind': 'text'},
     {'key': 'attendee.hotel_last_name', 'label': 'Guest last name', 'kind': 'text'},
     {'key': 'assignment.payment_type', 'label': 'Payment type', 'kind': 'enum:payment_type'},
@@ -50,9 +52,25 @@ TARGET_FIELDS = [
 
 TARGETS_BY_KEY = {field['key']: field for field in TARGET_FIELDS}
 
-# Fields a sync button may write. Match-only keys are excluded by construction.
+# Narrows the match and, once matched, can move the booking to that block.
+ROOM_TYPE_KEY = 'match.room_type'
+
+# Fields a sync button may write. Guest email only ever identifies a booking.
 WRITABLE_KEYS = [f['key'] for f in TARGET_FIELDS
-                 if f['key'].startswith(('assignment.', 'attendee.'))]
+                 if f['key'] == ROOM_TYPE_KEY
+                 or (f['key'].startswith(('assignment.', 'attendee.'))
+                     and f['key'] != 'attendee.email')]
+
+# Fields the review page may apply to every matched row at once.
+BULK_KEYS = [
+    'assignment.hotel_confirmation_number',
+    'assignment.cancellation_confirmation_number',
+    'assignment.assigned_check_in_date',
+    'assignment.assigned_check_out_date',
+    ROOM_TYPE_KEY,
+    'assignment.payment_type',
+    'assignment.hotel_rewards_number',
+]
 
 # The format in the sample room list MAGFest receives. Keys are what
 # parse_spreadsheet's _normalize produces, which keeps the punctuation:
@@ -80,9 +98,18 @@ BUILTIN_ROOM_LIST = {
     },
 }
 
-# How many parsed rows are frozen onto a HotelImportFile as JSONB. Larger
-# files re-read the retained file from disk (see full_parsed_rows).
-STORED_ROW_CAP = 500
+# A bare list of hotel numbers keyed by our own confirmation number.
+BUILTIN_CONFIRMATION_LIST = {
+    'name': 'Confirmation number list',
+    'description': 'Our confirmation number with the hotel confirmation '
+                   'and/or cancellation number.',
+    'column_map': {
+        'assignment_id': 'match.assignment_id',
+        'confirmation_num': 'match.confirmation_num',
+        'hotel_confirmation_number': 'assignment.hotel_confirmation_number',
+        'hotel_cancellation_number': 'assignment.cancellation_confirmation_number',
+    },
+}
 
 
 def signature_for(fieldnames):
@@ -102,9 +129,8 @@ def detect_template(session, fieldnames, hotel=None, template_id=None):
     """Which template to read this upload with.
 
     Explicit choice, then the hotel's default, then the best signature match
-    above a threshold, then the built-in format. None means fall back to the
-    older confirmation-number-keyed import, so an unrecognized file behaves
-    exactly as it did before templates existed.
+    above a threshold, then the built-in formats. None means nothing
+    recognized the file; it waits for an admin to pick a format.
     """
     from uber.models.hotel import ImportMappingTemplate
 
@@ -129,6 +155,8 @@ def detect_template(session, fieldnames, hotel=None, template_id=None):
 
     if _signature_overlap(signature, signature_for(BUILTIN_ROOM_LIST['column_map'])) >= 0.6:
         return builtin_template()
+    if 'confirmation_num' in fieldnames or 'assignment_id' in fieldnames:
+        return _PlainTemplate(BUILTIN_CONFIRMATION_LIST)
     return None
 
 
@@ -316,6 +344,176 @@ def apply_maps(row, template):
     return mapped
 
 
+class BookingIndex:
+    """Every booking a file's rows could match, loaded once so matching a
+    row costs no queries."""
+
+    def __init__(self, session, hotel_id=None):
+        from uber.models import Attendee, LotteryApplication
+        from uber.models.hotel import HotelRoomInventory, RoomAssignment, room_assignment_occupant
+
+        def _scoped(query):
+            if hotel_id:
+                query = query.join(
+                    HotelRoomInventory,
+                    HotelRoomInventory.id == RoomAssignment.inventory_id).filter(
+                    HotelRoomInventory.hotel_id == hotel_id)
+            return query
+
+        self.check_in = {}
+        self.by_confirmation = {}
+        inventory_ids = {}
+        for ra_id, confirmation, check_in, inventory_id in _scoped(session.query(
+                RoomAssignment.id, RoomAssignment.hotel_confirmation_number,
+                RoomAssignment.assigned_check_in_date, RoomAssignment.inventory_id)):
+            ra_id = str(ra_id)
+            self.check_in[ra_id] = check_in.isoformat() if check_in else ''
+            inventory_ids[ra_id] = inventory_id
+            if confirmation:
+                self.by_confirmation.setdefault(confirmation, []).append(ra_id)
+
+        # Rooms the hotel was sent that are gone from it answer only to the
+        # numbers that named them.
+        from uber.hotel.hotel_view import gone_rooms
+        self._session, self._tracked = session, {}
+        self.deleted, self.deleted_by_number = set(), {}
+        for gone in gone_rooms(session, hotel_id):
+            self.deleted.add(gone.assignment_id)
+            for key, number in (('confirmation_num', gone.booking.get('confirmation_num')),
+                                ('hotel_confirmation_number', gone.hotel_number)):
+                if number:
+                    _add(self.deleted_by_number.setdefault(key, {}), str(number), gone.assignment_id)
+
+        wanted = {i for i in inventory_ids.values() if i}
+        names = {inv.id: (inv.display_name or '').lower()
+                 for inv in (session.query(HotelRoomInventory).filter(
+                     HotelRoomInventory.id.in_(wanted)) if wanted else [])}
+        self.room_type = {ra_id: names.get(inv_id, '')
+                          for ra_id, inv_id in inventory_ids.items()}
+
+        self.by_our_number = {}
+        for ra_id, number in _scoped(session.query(
+                RoomAssignment.id, LotteryApplication.confirmation_num).join(
+                LotteryApplication,
+                LotteryApplication.id == RoomAssignment.lottery_application_id)):
+            if number:
+                self.by_our_number.setdefault(str(number), []).append(str(ra_id))
+
+        guest = (Attendee.email, Attendee.first_name, Attendee.last_name,
+                 Attendee.hotel_first_name, Attendee.hotel_last_name)
+        leaders = session.query(RoomAssignment.id, *guest).join(
+            Attendee, Attendee.id == RoomAssignment.attendee_id)
+        roommates = session.query(RoomAssignment.id, *guest).join(
+            room_assignment_occupant,
+            room_assignment_occupant.c.room_assignment_id == RoomAssignment.id).join(
+            Attendee, Attendee.id == room_assignment_occupant.c.attendee_id).filter(
+            Attendee.id != RoomAssignment.attendee_id)
+
+        # (by email, by name) for the room's leader, then for its roommates.
+        self.people = []
+        for query in (leaders, roommates):
+            by_email, by_name = {}, {}
+            for ra_id, email, first, last, hotel_first, hotel_last in _scoped(
+                    query.filter(RoomAssignment.is_live)):
+                ra_id = str(ra_id)
+                if email:
+                    _add(by_email, email.casefold(), ra_id)
+                for name in {(first, last), (hotel_first, hotel_last)}:
+                    _add(by_name, tuple((part or '').casefold() for part in name), ra_id)
+            self.people.append((by_email, by_name))
+
+    def match(self, mapped):
+        """(assignment ids, status, via) for one mapped row; see
+        match_row_detail."""
+        room_id = (mapped.get('match.assignment_id') or '').strip().lower()
+        if room_id in self.check_in:
+            return [room_id], 'matched', self._via(room_id, mapped)
+        if room_id in self.deleted or self._tracked_deletion(room_id):
+            return [room_id], 'deleted', ''
+
+        our_number = mapped.get('match.confirmation_num', '').strip()
+        if our_number and our_number in self.by_our_number:
+            return list(self.by_our_number[our_number]), 'matched', ''
+
+        confirmation = mapped.get('assignment.hotel_confirmation_number', '').strip()
+        exact = self.by_confirmation.get(confirmation, []) if confirmation else []
+        if exact:
+            return list(exact), 'matched' if len(exact) == 1 else 'ambiguous', ''
+
+        for key, number in (('confirmation_num', our_number), ('hotel_confirmation_number', confirmation)):
+            gone = self.deleted_by_number.get(key, {}).get(number) if number else None
+            if gone:
+                return list(gone), 'deleted', ''
+
+        candidates, via = [], ''
+        for roommates, (by_email, by_name) in enumerate(self.people):
+            candidates = _guest_matches(by_email, by_name, mapped)
+            if candidates:
+                via = 'roommate' if roommates else ''
+                break
+
+        if not candidates:
+            return [], 'unmatched', ''
+
+        candidates = self._narrow(list(candidates), mapped)
+        return candidates, 'matched' if len(candidates) == 1 else 'ambiguous', via
+
+    def _tracked_deletion(self, room_id):
+        """Whether our room ID names a room whose deletion was tracked, though
+        this hotel was never sent it."""
+        if not room_id:
+            return False
+        if room_id not in self._tracked:
+            from uber.hotel.hotel_view import tracked_room
+            self._tracked[room_id] = tracked_room(self._session, room_id) is not None
+        return self._tracked[room_id]
+
+    def _via(self, ra_id, mapped):
+        """'roommate' when the row's guest is one of the room's roommates
+        rather than its leader."""
+        for roommates, (by_email, by_name) in enumerate(self.people):
+            if ra_id in _guest_matches(by_email, by_name, mapped):
+                return 'roommate' if roommates else ''
+        return ''
+
+    def _narrow(self, candidates, mapped):
+        """Apply the weaker signals only while they leave something behind."""
+        room_type = (mapped.get('match.room_type') or '').strip().lower()
+        if room_type and len(candidates) > 1:
+            candidates = [i for i in candidates
+                          if room_type in self.room_type.get(i, '')] or candidates
+
+        check_in = (mapped.get('assignment.assigned_check_in_date') or '').strip()
+        if check_in and len(candidates) > 1:
+            candidates = [i for i in candidates
+                          if self.check_in.get(i) == check_in] or candidates
+
+        return candidates
+
+
+def _guest_matches(by_email, by_name, mapped):
+    """Room ids whose guest has the row's email, or failing that its name."""
+    email = (mapped.get('attendee.email') or mapped.get('match.email') or '').strip()
+    first = (mapped.get('attendee.hotel_first_name')
+             or mapped.get('match.first_name') or '').strip()
+    last = (mapped.get('attendee.hotel_last_name')
+            or mapped.get('match.last_name') or '').strip()
+
+    found = by_email.get(email.casefold(), []) if email else []
+    if not found and first and last:
+        found = by_name.get((first.casefold(), last.casefold()), [])
+        # Hotels often append a middle name or initial to the first name.
+        if not found and ' ' in first:
+            found = by_name.get((first.split()[0].casefold(), last.casefold()), [])
+    return found
+
+
+def _add(index, key, ra_id):
+    found = index.setdefault(key, [])
+    if ra_id not in found:
+        found.append(ra_id)
+
+
 def match_row(session, mapped, hotel_id=None):
     """(assignments, status) for one mapped row; see match_row_detail."""
     return match_row_detail(session, mapped, hotel_id=hotel_id)[:2]
@@ -325,77 +523,29 @@ def match_row_detail(session, mapped, hotel_id=None):
     """(assignments, status, via) for one mapped row.
 
     status is 'matched' for exactly one candidate, 'ambiguous' for several,
-    and 'unmatched' for none. Precedence runs from the most reliable key
-    down: an acknowledgement number we already recorded identifies a booking
-    outright, then email, then name, each narrowed by room type and check-in
+    'deleted' when the row names only rooms gone from the hotel, and
+    'unmatched' for none. A room is gone when the hotel was sent it and it
+    has since been deleted or moved to another hotel, or when the row's room
+    ID is one whose deletion was tracked.
+
+    Precedence runs from the most reliable key down: our room ID identifies
+    that one room, our own confirmation number identifies every room on its
+    booking, an acknowledgement number we already recorded identifies a
+    booking outright, and failing a live room any of those three can name a
+    gone one; then email, then name, each narrowed by room type and check-in
     date when the row carries them. The room's leader is tried before its
     roommates; via is 'roommate' when only a roommate fit, so callers know
     the row's guest details are not the leader's.
+
+    Loads a BookingIndex per call; anything matching a whole file should
+    build one and use BookingIndex.match.
     """
-    from uber.models import Attendee
-    from uber.models.hotel import HotelRoomInventory, RoomAssignment, room_assignment_occupant
+    from uber.models.hotel import RoomAssignment
 
-    def _scoped(query):
-        if hotel_id:
-            query = query.join(
-                HotelRoomInventory,
-                HotelRoomInventory.id == RoomAssignment.inventory_id).filter(
-                HotelRoomInventory.hotel_id == hotel_id)
-        return query
-
-    def _people(roommates):
-        query = session.query(RoomAssignment)
-        if roommates:
-            return query.join(
-                room_assignment_occupant,
-                room_assignment_occupant.c.room_assignment_id == RoomAssignment.id).join(
-                Attendee, Attendee.id == room_assignment_occupant.c.attendee_id).filter(
-                Attendee.id != RoomAssignment.attendee_id)
-        return query.join(Attendee, Attendee.id == RoomAssignment.attendee_id)
-
-    def _by_name(first, last, roommates):
-        return _scoped(_people(roommates).filter(RoomAssignment.is_live, or_(
-            and_(Attendee.first_name.ilike(first),
-                 Attendee.last_name.ilike(last)),
-            and_(Attendee.hotel_first_name.ilike(first),
-                 Attendee.hotel_last_name.ilike(last))))).all()
-
-    confirmation = mapped.get('assignment.hotel_confirmation_number', '').strip()
-    if confirmation:
-        exact = _scoped(session.query(RoomAssignment).filter(
-            RoomAssignment.hotel_confirmation_number == confirmation)).all()
-        if len(exact) == 1:
-            return exact, 'matched', ''
-        if len(exact) > 1:
-            return exact, 'ambiguous', ''
-
-    email = (mapped.get('attendee.email') or mapped.get('match.email') or '').strip()
-    first = (mapped.get('attendee.hotel_first_name')
-             or mapped.get('match.first_name') or '').strip()
-    last = (mapped.get('attendee.hotel_last_name')
-            or mapped.get('match.last_name') or '').strip()
-
-    candidates, via = [], ''
-    for roommates in (False, True):
-        if email:
-            candidates = _scoped(_people(roommates).filter(
-                RoomAssignment.is_live, Attendee.email.ilike(email))).all()
-        if not candidates and first and last:
-            candidates = _by_name(first, last, roommates)
-            # Hotels often append a middle name or initial to the first name.
-            if not candidates and ' ' in first:
-                candidates = _by_name(first.split()[0], last, roommates)
-        if candidates:
-            via = 'roommate' if roommates else ''
-            break
-
-    if not candidates:
-        return [], 'unmatched', ''
-
-    candidates = _narrow(candidates, mapped)
-    if len(candidates) == 1:
-        return candidates, 'matched', via
-    return candidates, 'ambiguous', via
+    ids, status, via = BookingIndex(session, hotel_id=hotel_id).match(mapped)
+    by_id = {str(ra.id): ra for ra in session.query(RoomAssignment).filter(
+        RoomAssignment.id.in_(ids))} if ids else {}
+    return [by_id[i] for i in ids if i in by_id], status, via
 
 
 def search_bookings(session, text, hotel_id=None, limit=20):
@@ -434,13 +584,9 @@ def assign_row(session, record, row_index, ra):
     """
     from uber.models.hotel import RoomAssignment
 
-    rows = list(record.parsed_rows or [])
+    # Copied so the edit differs from the loaded value; an in-place change is not saved.
+    rows = [dict(r) for r in full_parsed_rows(session, record)]
     row = next((r for r in rows if str(r.get('index')) == str(row_index)), None)
-    stored = row is not None
-    if row is None:
-        # Rows past the storage cap live only in the retained file.
-        row = next((r for r in full_parsed_rows(session, record)
-                    if str(r.get('index')) == str(row_index)), None)
     if row is None:
         return False
 
@@ -465,16 +611,17 @@ def assign_row(session, record, row_index, ra):
     row['status'] = 'matched'
     # Keep guest fields off the leader when the row names one of the roommates.
     row['via'] = 'roommate' if _names_a_roommate(ra, row.get('mapped') or {}) else ''
-    if stored:
-        record.parsed_rows = rows
-    # Adjusted incrementally rather than recounted, because the stored
-    # rows may be only a slice of the file.
+    record.parsed_rows = rows
+    # Adjusted incrementally rather than recounted: an older upload whose
+    # file is gone holds only a slice of its rows.
     if previous_status != 'matched':
         record.matched_count += 1
         if previous_status == 'ambiguous':
             record.ambiguous_count = max(0, record.ambiguous_count - 1)
         elif previous_status == 'unmatched':
             record.unmatched_count = max(0, record.unmatched_count - 1)
+        elif previous_status == 'deleted':
+            record.deleted_count = max(0, record.deleted_count - 1)
     session.add(record)
     return True
 
@@ -498,28 +645,9 @@ def _names_a_roommate(ra, mapped):
     return any(fits(a) for a in ra.occupants if a.id != ra.attendee_id)
 
 
-def _narrow(candidates, mapped):
-    """Apply the weaker signals only while they leave something behind."""
-    room_type = (mapped.get('match.room_type') or '').strip().lower()
-    if room_type and len(candidates) > 1:
-        narrowed = [ra for ra in candidates
-                    if ra.inventory and room_type in (
-                        (ra.inventory.display_name or '').lower())]
-        if narrowed:
-            candidates = narrowed
-
-    check_in = (mapped.get('assignment.assigned_check_in_date') or '').strip()
-    if check_in and len(candidates) > 1:
-        narrowed = [ra for ra in candidates
-                    if ra.assigned_check_in_date
-                    and ra.assigned_check_in_date.isoformat() == check_in]
-        if narrowed:
-            candidates = narrowed
-
-    return candidates
-
-
 def _current_value(ra, key):
+    if key == ROOM_TYPE_KEY:
+        return (ra.inventory.display_name or '') if ra and ra.inventory else ''
     scope, _, attr = key.partition('.')
     target = ra if scope == 'assignment' else (ra.attendee if ra else None)
     if target is None:
@@ -545,14 +673,41 @@ def diff_row(ra, mapped, via=''):
         if not imported:
             continue
         current = _current_value(ra, key) if ra is not None else ''
+        if key == ROOM_TYPE_KEY:
+            # Same loose comparison the match uses.
+            changed = imported.casefold() not in (current or '').casefold()
+        else:
+            changed = imported.casefold() != (current or '').strip().casefold()
         out.append({
             'key': key,
             'label': TARGETS_BY_KEY[key]['label'],
             'imported': imported,
             'current': current,
-            'changed': imported.casefold() != (current or '').strip().casefold(),
+            'changed': changed,
         })
     return out
+
+
+def _sync_room_type(session, ra, value):
+    """Move a booking to the block of its own hotel with this type name."""
+    from uber.models.hotel import HotelRoomInventory
+
+    value = (value or '').strip()
+    hotel_id = ra.inventory.hotel_id if ra.inventory else None
+    if not value or not hotel_id:
+        return False, 'That booking has no hotel to find the room type in.'
+    blocks = [inv for inv in session.query(HotelRoomInventory).filter_by(hotel_id=hotel_id)
+              if (inv.display_name or '').casefold() == value.casefold()]
+    if not blocks:
+        return False, f'No room block at this hotel is named {value}.'
+    if ra.inventory not in blocks:
+        if len(blocks) > 1:
+            return False, f'Several room blocks are named {value}; change it on the booking.'
+        with hotel_sourced_changes(session):
+            ra.inventory = blocks[0]
+            ra.inventory_id = blocks[0].id
+            session.add(ra)
+    return True, 'Room type updated.'
 
 
 def sync_value(session, ra, key, value):
@@ -560,6 +715,8 @@ def sync_value(session, ra, key, value):
     every sync button and the auto-apply path share its coercion."""
     if key not in WRITABLE_KEYS:
         return False, 'That field cannot be synced.'
+    if key == ROOM_TYPE_KEY:
+        return _sync_room_type(session, ra, value)
 
     scope, _, attr = key.partition('.')
     target = ra if scope == 'assignment' else ra.attendee
@@ -597,17 +754,18 @@ def build_rows(session, raw, filename, template, hotel_id=None):
     if error:
         return [], error
 
+    bookings = BookingIndex(session, hotel_id=hotel_id)
     rows = []
     for index, source in enumerate(source_rows):
         mapped = apply_maps(source, template)
-        assignments, status, via = match_row_detail(session, mapped, hotel_id=hotel_id)
+        assignment_ids, status, via = bookings.match(mapped)
         rows.append({
             'index': index,
             'source': source,
             'mapped': mapped,
             'status': status,
             'via': via,
-            'assignment_ids': [str(ra.id) for ra in assignments],
+            'assignment_ids': assignment_ids,
         })
     return rows, None
 
@@ -642,7 +800,7 @@ def enum_choices(session):
 
 
 def counts_for(rows):
-    counts = {'matched': 0, 'ambiguous': 0, 'unmatched': 0}
+    counts = {'matched': 0, 'ambiguous': 0, 'unmatched': 0, 'deleted': 0}
     for row in rows:
         counts[row['status']] = counts.get(row['status'], 0) + 1
     return counts
@@ -656,11 +814,9 @@ def prepare_import_review(session, record, raw, filename, template_id='',
     admin fixing a template mid-review must not silently change what a
     half-reviewed file is recorded as having said. The comparison against
     live bookings is still recomputed on every view, so a synced value stops
-    showing as changed immediately. Storage is capped at STORED_ROW_CAP rows;
-    the retained file on disk covers the rest (see full_parsed_rows).
+    showing as changed immediately. Every row is stored.
 
-    Returns a summary, or None when no template applies and the older
-    confirmation-number import already handled the file.
+    Returns a summary, or None when no format reads the file.
     """
     if template is None:
         template = detect_upload_template(session, raw, filename,
@@ -684,26 +840,26 @@ def prepare_import_review(session, record, raw, filename, template_id='',
         return None
 
     counts = counts_for(rows)
-    record.parsed_rows = rows[:STORED_ROW_CAP]
+    record.parsed_rows = rows
     record.parse_error = ''
     record.status = 'pending'
     record.template_id = getattr(template, 'id', None)
     record.matched_count = counts['matched']
     record.ambiguous_count = counts['ambiguous']
     record.unmatched_count = counts['unmatched']
+    record.deleted_count = counts['deleted']
     session.add(record)
 
     return {'total': len(rows), 'template_name': template.name, 'counts': counts}
 
 
 def full_parsed_rows(session, record):
-    """Every parsed row of an upload, re-read from the retained file on disk
-    when the frozen JSONB was capped at STORED_ROW_CAP. Falls back to the
-    stored slice when the file is gone or no longer readable."""
+    """Every parsed row of an upload. Uploads made while storage was capped
+    at 500 rows are re-read from the retained file on disk and the full
+    set is then stored; they fall back to the stored slice when the file
+    is gone or no longer readable."""
     stored = list(record.parsed_rows or [])
-    total = ((record.matched_count or 0) + (record.ambiguous_count or 0)
-             + (record.unmatched_count or 0))
-    if len(stored) >= total:
+    if len(stored) >= record.row_count:
         return stored
     if not record.filepath or not os.path.exists(record.filepath):
         return stored
@@ -719,4 +875,14 @@ def full_parsed_rows(session, record):
         hotel_id=record.hotel_id if record.hotel_id else None)
     if error:
         return stored
-    return rows
+    # Stored rows carry matches made by hand, which a fresh read cannot know.
+    kept = {str(r.get('index')): r for r in stored}
+    merged = [kept.get(str(r.get('index')), r) for r in rows]
+    counts = counts_for(merged)
+    record.parsed_rows = merged
+    record.matched_count = counts['matched']
+    record.ambiguous_count = counts['ambiguous']
+    record.unmatched_count = counts['unmatched']
+    record.deleted_count = counts['deleted']
+    session.add(record)
+    return list(merged)

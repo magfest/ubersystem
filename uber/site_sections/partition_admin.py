@@ -26,6 +26,7 @@ from uber.hotel.service import (
     cancel_room_occupant_invite, create_room_assignment,
     notify_guest_of_room_change, parse_payment_type, remove_room_occupant,
 )
+from uber.hotel.waitlist import waitlist_note
 from uber.hotel.perms import (
     can_edit_assignments_in,
     can_edit_room_numbers_in,
@@ -363,7 +364,7 @@ class Root:
                 partition_id, 'Attendee and inventory are required.')
 
         try:
-            create_room_assignment(
+            ra = create_room_assignment(
                 session,
                 attendee_id=attendee_id,
                 inventory_id=inventory_id,
@@ -384,7 +385,7 @@ class Root:
         session.commit()
         raise HTTPRedirect(
             'dashboard?partition_id={}&tab=assignments&message={}',
-            partition_id, 'Assignment created.')
+            partition_id, 'Assignment created.' + waitlist_note(ra))
 
     @requires_partition_capability('can_edit_assignments',
                                    message="You don't have permission to edit "

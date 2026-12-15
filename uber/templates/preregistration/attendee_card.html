@@ -27,7 +27,7 @@
 </div>
 {% set _has_rooms = attendee.live_released_rooms|length > 0 %}
 {% set _lottery_active = c.HOTEL_LOTTERY_OPEN or c.STAFF_HOTEL_LOTTERY_OPEN and (attendee.badge_type == c.STAFF_BADGE or c.STAFF_RIBBON in attendee.ribbon_ints) %}
-{% set _has_entry = attendee.lottery_application and attendee.lottery_application.complete_or_processed and c.BEFORE_HOTEL_LOTTERY_SHUTDOWN %}
+{% set _has_entry = attendee.lottery_application and attendee.lottery_application.has_entry and c.BEFORE_HOTEL_LOTTERY_SHUTDOWN %}
 {% if _lottery_active or _has_rooms or _has_entry %}
 <div class="d-flex gap-3 justify-content-between align-items-center">
     {% set which_page, button_text = attendee.lottery_application.homepage_link if attendee.lottery_application else ('start?attendee_id=' ~ attendee.id, 'Enter Hotel Lottery') %}
@@ -35,6 +35,7 @@
     <em>
     <strong>Hotel Lottery Status</strong>:
     {% if attendee.lottery_application.status == c.PARTIAL %}Not Entered
+    {% elif attendee.lottery_application.status == c.NEEDS_CONFIRMATION %}Confirmation Needed
     {% elif attendee.lottery_application.status in [c.COMPLETE, c.PROCESSED] %}
         {% if attendee.lottery_application.entry_type == c.GROUP_ENTRY %}Joined {{ c.HOTEL_LOTTERY_GROUP_TERM }}
         {% else %}Entered{% if attendee.lottery_application.room_group_name %}, Group Leader{% endif %}
@@ -54,7 +55,7 @@
     {% endif %}
     {% if c.BEFORE_HOTEL_LOTTERY_SHUTDOWN %}
         {% if (_lottery_active and attendee.hotel_lottery_eligible) or _has_entry %}
-        <a href="../hotel_lottery/{{ which_page }}" class="btn btn-sm {{ 'btn-danger' if 'Finish' in button_text else 'btn-secondary' }}">
+        <a href="../hotel_lottery/{{ which_page }}" class="btn btn-sm {{ 'btn-danger' if 'Finish' in button_text or 'Confirm' in button_text else 'btn-secondary' }}">
             <i class="fa fa-hotel"></i>&nbsp; {{ button_text }}
         </a>
         {% elif _lottery_active %}

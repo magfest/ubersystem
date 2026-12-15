@@ -29,6 +29,7 @@ from uber.models import Attendee, AttendeeAccount, Attraction, BadgePickupGroup,
     PromoCodeGroup, PasswordReset, ReceiptItem, ReceiptTransaction, Tracking
 from uber.utils import add_opt, remove_opt, check, localized_now, normalize_email, normalize_email_legacy, valid_email, \
     valid_password, SignNowRequest, validate_model, create_new_hash, get_age_conf_from_birthday, get_age_from_birthday, RegistrationCode
+from uber.site_sections.hotel_lottery import release_badge_from_hotel
 from uber.payments import PreregCart, TransactionRequest, ReceiptManager, RefundRequest
 from uber.tasks.redis import check_task_progress
 
@@ -90,6 +91,69 @@ def _add_promo_code(session, attendee, submitted_promo_code):
         if session.lookup_registration_code(submitted_promo_code, PromoCodeGroup):
             PreregCart.universal_promo_codes[attendee.id] = submitted_promo_code
         session.add_promo_code_to_attendee(attendee, submitted_promo_code)
+
+
+def _cart_edit_hint(attendee):
+    return f" Please click 'Edit' next to {attendee.full_name}'s registration to fix any issues."
+
+
+def _merch_change_error(session, form, attendee, check_stock=True):
+    """Return why this non-admin submit may not set the attendee's amount_extra, or '' when it may.
+
+    Call it before populating the attendee. It runs the BadgeExtras amount_extra validators that purchase_upgrades
+    runs; the page validates the other fields before submit. Carts pass check_stock=False and count stock once for
+    every badge in the cart.
+    """
+    price = form.amount_extra.data
+    if not attendee.is_new and price == attendee.amount_extra:
+        return ''
+
+    # Not validate_model: its model checks open a second Session() for promo codes, and only these errors are read.
+    form.is_admin = False
+    form.model = attendee
+    checks = (form.field_validation.get_validations_by_field('amount_extra')
+              + form.new_or_changed.get_validations_by_field('amount_extra'))
+    form.amount_extra.validate(form, extra_validators=checks)
+
+    message = ' '.join(map(str, form.amount_extra.errors))
+    if message or not check_stock:
+        return message
+    return _merch_stock_error(session, [(attendee, price)])
+
+
+def _merch_stock_error(session, purchases, name_badge=False):
+    """Return a sold-out error if (attendee, price) purchases would oversell a stocked kick-in level, or ''.
+
+    Holders are counted live in the caller's transaction, uncached. This is not a lock; buyers who commit in the
+    same few milliseconds can both pass, so a rush may oversell by a few units. Carts pass name_badge so the
+    error says which badge to edit.
+    """
+    buyers = defaultdict(list)
+    for attendee, price in purchases:
+        if price and c.merch_tier_stock(price) is not None:
+            buyers[price].append(attendee)
+
+    for price, attendees in buyers.items():
+        held = c.merch_tier_live_count(price, session, exclude_ids=[attendee.id for attendee in attendees])
+        if held + len(attendees) > c.merch_tier_stock(price):
+            message = "The upgrade you have selected is sold out."
+            if name_badge:
+                message += _cart_edit_hint(attendees[0])
+            return message
+    return ''
+
+
+def _free_cart_merch_error(session, cart):
+    """Return why a $0 cart's merch may not be sold, or ''. A $0 checkout skips prereg_payment's re-check."""
+    merch_purchases = []
+    for attendee in cart.attendees:
+        form = load_forms({}, attendee, ['BadgeExtras'], checkboxes_present=False)['badge_extras']
+        message = _merch_change_error(session, form, attendee, check_stock=False)
+        if message:
+            return message + _cart_edit_hint(attendee)
+        merch_purchases.append((attendee, attendee.amount_extra))
+
+    return _merch_stock_error(session, merch_purchases, name_badge=True)
 
 
 def update_prereg_cart(session):
@@ -154,6 +218,25 @@ def set_up_new_account(session, attendee, email=None):
         EmailService.queue_email(session, 'local_account_setup', account,
                                  data={'attendee': attendee, 'account_email': email, 'token': token},
                                  replace_unsent=True)
+
+
+# These belong to the person, not the badge.
+PERSONAL_ATTRS_NOT_TRANSFERRED = ['hotel_first_name', 'hotel_last_name',
+                                  'address1', 'address2', 'city', 'region', 'country']
+
+
+def _can_transfer_now(attendee):
+    # A live room can't be left on an invalid badge, even when an admin forced transferability.
+    return attendee.is_transferable and not any(ra.is_released for ra in attendee.active_room_assignments)
+
+
+def _require_transferable(attendee):
+    if _can_transfer_now(attendee):
+        return
+    message = 'This badge is not transferable.'
+    if attendee.transfer_needs_action:
+        message = f'Before you can transfer this badge, please {readable_join(attendee.transferable_actions)}.'
+    raise HTTPRedirect('../landing/index?message={}', message)
 
 
 @all_renderable(public=True)
@@ -857,6 +940,8 @@ class Root:
 
         if cherrypy.request.method == 'POST':
             message = session.add_promo_code_to_attendee(attendee, params.get('promo_code_code', '').strip())
+            if not message:
+                message = _merch_change_error(session, forms['badge_extras'], attendee)
 
             if not message:
                 for form in forms.values():
@@ -1255,7 +1340,7 @@ class Root:
         account = session.current_attendee_account() if c.ATTENDEE_ACCOUNTS_ENABLED else None
 
         if cart.total_cost <= 0:
-            prereg_cart_error = cart.prereg_cart_checks(session)
+            prereg_cart_error = cart.prereg_cart_checks(session) or _free_cart_merch_error(session, cart)
             if prereg_cart_error:
                 raise HTTPRedirect('index?message={}', prereg_cart_error)
             
@@ -1352,7 +1437,7 @@ class Root:
                     message = ' '.join([item for sublist in all_errors.values() for item in sublist])
 
                 if message:
-                    message += f" Please click 'Edit' next to {attendee.full_name}'s registration to fix any issues."
+                    message += _cart_edit_hint(attendee)
                     break
             
             if message:
@@ -1461,6 +1546,14 @@ class Root:
                 if attendee.badges:
                     pc_group = session.create_promo_code_group(attendee, attendee.name, int(attendee.badges) - 1)
                     session.add(pc_group)
+
+        merch_purchases = [(cart_attendee, cart_attendee.amount_extra) for cart_attendee in cart.attendees]
+        stock_error = _merch_stock_error(session, merch_purchases, name_badge=True)
+        if stock_error:
+            # Drops every row added above. The cart stays in PreregCart.unpaid_preregs. The page receives this error
+            # instead of the payment intent, so no payment is confirmed.
+            session.rollback()
+            return {'error': stock_error}
 
         cherrypy.session['pending_preregs'] = PreregCart.unpaid_preregs.copy()
 
@@ -1824,10 +1917,16 @@ class Root:
         form_list = ['BadgeFlags', 'PersonalInfo', 'BadgeExtras', 'OtherInfo', 'Consents']
         forms = load_forms(params, attendee, form_list)
 
-        for form in forms.values():
-            form.populate_obj(attendee)
-
+        merch_error = ''
         if cherrypy.request.method == 'POST':
+            merch_error = _merch_change_error(session, forms['badge_extras'], attendee)
+            message = merch_error or message
+
+        if not merch_error:
+            for form in forms.values():
+                form.populate_obj(attendee)
+
+        if cherrypy.request.method == 'POST' and not merch_error:
             # TODO: I don't think this works, but it probably should just be removed
             if attendee and receipt:
                 ReceiptManager.auto_update_receipt(session, attendee, receipt, params.copy())
@@ -2127,8 +2226,7 @@ class Root:
         code = code.strip()
 
         old = session.attendee(id)
-        if not old.is_transferable:
-            raise HTTPRedirect('../landing/index?message={}', 'This badge is not transferable.')
+        _require_transferable(old)
         
         if not code:
             raise HTTPRedirect('transfer_badge?id={}&message={}', id, 'Please enter a transfer code.')
@@ -2152,7 +2250,7 @@ class Root:
         old_attendee_dict = old.to_dict()
         del old_attendee_dict['id']
         for attr in old_attendee_dict:
-            if attr not in c.UNTRANSFERABLE_ATTRS:
+            if attr not in c.UNTRANSFERABLE_ATTRS + PERSONAL_ATTRS_NOT_TRANSFERRED:
                 setattr(transfer_badge, attr, old_attendee_dict[attr])
         receipt = session.get_receipt_by_model(old)
 
@@ -2160,8 +2258,8 @@ class Root:
         old.append_admin_note(f"Automatic transfer to attendee {transfer_badge.id}.")
         transfer_badge.badge_status = c.NEW_STATUS
         transfer_badge.append_admin_note(f"Automatic transfer from attendee {old.id}.")
-        if old.lottery_application:
-            session.delete(old.lottery_application)
+        hotel_changes = old.hotel_transfer_losses
+        release_badge_from_hotel(session, old)
 
         EmailService.queue_email(session, 'code_badge_transfer_new_badge', to=transfer_badge.email_to_address,
                                  data={'transferee_code': transfer_badge.transfer_code, 'transferer_code': old.transfer_code,
@@ -2169,7 +2267,8 @@ class Root:
         
         EmailService.queue_email(session, 'code_badge_transfer_old_badge', to=old.email_to_address,
                                  data={'transferee_code': transfer_badge.transfer_code, 'transferer_code': old.transfer_code,
-                                       'attendee': old, 'attendee_badge_type': old.badge_type_label})
+                                       'attendee': old, 'attendee_badge_type': old.badge_type_label,
+                                       'hotel_changes': hotel_changes})
 
         session.add(transfer_badge)
         transfer_badge.transfer_code = ''
@@ -2190,8 +2289,9 @@ class Root:
     def transfer_badge(self, session, message='', **params):
         old = session.attendee(params.get('id', params.get('old_id')))
 
-        if not old.is_transferable:
-            raise HTTPRedirect('../landing/index?message={}', 'This badge is not transferable.')
+        if not _can_transfer_now(old) and old.transfer_needs_action:
+            return {'old': old, 'blocked': True, 'message': message}
+        _require_transferable(old)
         if not old.has_badge:
             raise HTTPRedirect('../landing/index?message={}',
                                'This badge is no longer valid. It may have already been transferred.')
@@ -2205,7 +2305,7 @@ class Root:
 
         attendee = Attendee(**old_attendee_dict)
         receipt = session.get_receipt_by_model(old)
-        for attr in c.UNTRANSFERABLE_ATTRS:
+        for attr in c.UNTRANSFERABLE_ATTRS + PERSONAL_ATTRS_NOT_TRANSFERRED:
             setattr(attendee, attr, getattr(Attendee(), attr))
 
         form_list = ['PersonalInfo', 'OtherInfo', 'StaffingInfo', 'Consents']
@@ -2255,8 +2355,8 @@ class Root:
                 attendee.badge_status = c.NEW_STATUS
                 attendee.admin_notes = f"Automatic transfer from attendee {old.id}"
 
-                if old.lottery_application:
-                    session.delete(old.lottery_application)
+                hotel_changes = old.hotel_transfer_losses
+                release_badge_from_hotel(session, old)
 
                 EmailService.queue_email(session, 'link_badge_transfer', to=attendee.email_to_address,
                                          data={'new': attendee, 'old': old, 'include_link': True,
@@ -2266,6 +2366,7 @@ class Root:
                 EmailService.queue_email(session, 'link_badge_transfer', to=old.email_to_address,
                                          data={'new': attendee, 'old': old, 'include_link': False,
                                                'old_badge_type': old.badge_type_label,
+                                               'hotel_changes': hotel_changes,
                                                'new_consent_form': attendee.age_group_conf['consent_form']})
 
                 session.add(attendee)
@@ -2654,8 +2755,6 @@ class Root:
                 joinedload(Attendee.marketplace_application)]
             )
             receipt = session.get_receipt_by_model(attendee)
-            if cherrypy.request.method == 'POST':
-                ReceiptManager.auto_update_receipt(session, attendee, receipt, params.copy())
         else:
             receipt = None
 
@@ -2670,10 +2769,27 @@ class Root:
         if not attendee.is_new and not attendee.placeholder:
             forms['consents'].pii_consent.data = True
 
-        for form in forms.values():
-            if hasattr(form, 'same_legal_name') and params.get('same_legal_name'):
-                form['legal_name'].data = ''
-            form.populate_obj(attendee)
+        merch_error = ''
+        if cherrypy.request.method == 'POST':
+            locked = {name for form in forms.values() for name in form.get_non_admin_locked_fields(attendee)}
+            # populate_obj keeps a locked field only when its stored value is truthy. A locked $0 merch or donation
+            # would take the submitted value, so reset those fields to what the attendee holds.
+            for name in ('amount_extra', 'extra_donation'):
+                if name in locked:
+                    forms['badge_extras'][name].data = getattr(attendee, name)
+
+            merch_error = _merch_change_error(session, forms['badge_extras'], attendee)
+            message = merch_error or message
+            if receipt and not merch_error:
+                # The receipt must ignore locked fields too, or it bills a change populate_obj never makes.
+                ReceiptManager.auto_update_receipt(session, attendee, receipt,
+                                                   {key: val for key, val in params.items() if key not in locked})
+
+        if not merch_error:
+            for form in forms.values():
+                if hasattr(form, 'same_legal_name') and params.get('same_legal_name'):
+                    form['legal_name'].data = ''
+                form.populate_obj(attendee)
 
         if cherrypy.request.method == 'POST' and not message:
             session.add(attendee)
@@ -2862,6 +2978,10 @@ class Root:
         if all_errors:
             # TODO: Make this work with the fields on the upgrade modal instead of flattening it all
             message = ' '.join([item for sublist in all_errors.values() for item in sublist])
+
+        new_amount_extra = forms['badge_extras'].amount_extra.data
+        if not message and new_amount_extra != attendee.amount_extra:
+            message = _merch_stock_error(session, [(attendee, new_amount_extra)])
 
         if message:
             return {'error': message}

@@ -58,7 +58,7 @@ class Root:
         out.writerow(header_row)
 
         for guest in [g for g in guest_groups.all() if session.admin_can_see_guest_group(g)]:
-            row = [guest.group.name, guest.group.leader.full_name if guest.group.leader else 'None', ', '.join(guest.email)]
+            row = [guest.group.name, guest.group.leader.full_name if guest.group.leader else 'None', guest.email or '']
             for item in checklist_items:
                 row.append((getattr(guest.group.studio, item[0] + '_status') if group_type == c.MIVS \
                            else getattr(guest, item['name'] + '_status')) or 'Not Completed')
@@ -87,18 +87,21 @@ class Root:
             guest_groups = guest_groups.filter(GuestGroup.group_type == int(group_type))
 
         for guest in [g for g in guest_groups.all() if session.admin_can_see_guest_group(g)]:
-            absolute_pic_url, absolute_stageplot_url = '', ''
+            absolute_pic_url, pic_filename, absolute_stageplot_url = '', '', ''
             if guest.bio:
                 bio_pic_file = FileService.get_existing_files(session, guest.bio, and_flags=['bio_pic'])
-                absolute_pic_url = convert_to_absolute_url(bio_pic_file.url)
+                if bio_pic_file:
+                    absolute_pic_url = convert_to_absolute_url(bio_pic_file.url)
+                    pic_filename = bio_pic_file.filename
             if guest.stage_plot:
                 stage_plot_file = FileService.get_existing_files(session, guest.stage_plot)
-                absolute_stageplot_url = convert_to_absolute_url(stage_plot_file.url)
+                if stage_plot_file:
+                    absolute_stageplot_url = convert_to_absolute_url(stage_plot_file.url)
             num_panels = 0 if not guest.group or not guest.group.leader or not guest.group.leader.submitted_panels \
                 else len(guest.group.leader.submitted_panels)
 
             out.writerow([
-                guest.group_type_label, guest.group.name, ', '.join(guest.email),
+                guest.group_type_label, guest.group.name, guest.email or '',
                 getattr(guest.info, 'poc_phone', ''), getattr(guest.info, 'performer_count', ''),
                 getattr(guest.info, 'bringing_vehicle', ''), getattr(guest.info, 'vehicle_info', ''),
                 getattr(guest.info, 'arrival_time', ''), getattr(guest.bio, 'desc', ''),
@@ -106,7 +109,7 @@ class Root:
                 getattr(guest.bio, 'twitter', ''), getattr(guest.bio, 'instagram', ''),
                 getattr(guest.bio, 'twitch', ''), getattr(guest.bio, 'bandcamp', ''),
                 getattr(guest.bio, 'discord', ''), getattr(guest.bio, 'other_social_media', ''),
-                getattr(guest.bio, 'pic_filename', ''), absolute_pic_url, num_panels,
+                pic_filename, absolute_pic_url, num_panels,
                 getattr(guest.autograph, 'num', ''), getattr(guest.autograph, 'length', ''),
                 getattr(guest.autograph, 'rock_island_autographs', ''), getattr(guest.autograph,
                                                                                 'rock_island_length', ''),

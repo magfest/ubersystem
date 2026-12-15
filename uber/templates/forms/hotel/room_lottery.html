@@ -372,6 +372,8 @@ wants_ada: {{ room_or_suite_lottery.wants_ada.data|tojson }},
             {% endif %}
             {% if room_or_suite_lottery.hotel_preference.choices|length > 1 %}
             {{ form_macros.input(room_or_suite_lottery.hotel_preference) }}
+            {% elif room_or_suite_lottery.hotel_preference.choices and not read_only %}
+            <input type="hidden" name="{{ room_or_suite_lottery.hotel_preference.name }}" value="{{ room_or_suite_lottery.hotel_preference.choices[0][0] }}" />
             {% endif %}
             {{ form_macros.input(room_or_suite_lottery.room_type_preference) }}
             {# Advisory only. Deliberately not the field's own

@@ -295,7 +295,7 @@ def requires_account(models=None):
                             elif isinstance(other_account_model, MITSTeam) and c.HAS_MITS_ADMIN_ACCESS:
                                 return func(*args, **kwargs)
                         account = session.get(AttendeeAccount, attendee_account_id) if attendee_account_id else None
-                        if not account or account != other_account_model.attendee_account:
+                        if not account or account not in other_account_model.managing_accounts:
                             message = 'You do not have permission to view this page.'
                     elif attendee:
                         # Admin account override

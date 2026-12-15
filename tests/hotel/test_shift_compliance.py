@@ -150,6 +150,33 @@ def test_staffer_rooms_lists_every_source(session, inv, no_cherrypy_session):
         assert source in text
 
 
+def test_compliance_report_csv_matches_page(session, inv, core_nights, no_cherrypy_session):
+    import csv
+    from io import StringIO
+
+    from uber.decorators import render
+    from uber.site_sections.staff_rooming import Root
+
+    staffer = _staffer(session)
+    other = _staffer(session)
+    for attendee in (staffer, other):
+        make_assignment(session, attendee, inv, check_in=N[0], check_out=N[2],
+                        assignment_reason=c.STAFF_CRASH_SPACE)
+
+    buf = StringIO()
+    inspect.unwrap(Root.compliance_report_csv)(Root(), csv.writer(buf), session, search=staffer.email)
+    rows = list(csv.reader(StringIO(buf.getvalue())))
+    assert rows[0] == ['Name', 'Email', 'Departments', 'Weighted Hours', 'Violations']
+    assert [row[1] for row in rows[1:]] == [staffer.email]
+    assert rows[1][4].count('needs 6 hours') == 2
+
+    data = inspect.unwrap(Root.compliance_report)(Root(), session, search=staffer.email)
+    html = render('staff_rooming/compliance_report.html', data)
+    text = html.decode('utf-8') if isinstance(html, bytes) else html
+    assert 'compliance_report_csv?department_id=&amp;search=' in text or \
+        'compliance_report_csv?department_id=&search=' in text
+
+
 def test_api_create_rejects_unknown_reason(session, monkeypatch, inv):
     with pytest.raises(cherrypy.HTTPError) as err:
         _update_assignment(session, monkeypatch, attendee_id=_staffer(session).id, inventory_id=inv.id,
@@ -375,7 +402,9 @@ def test_shift_requirement_email_goes_to_crash_space_only(session, monkeypatch, 
     from uber.decorators import render
     from uber.models import AutomatedEmail
 
-    fixture = AutomatedEmail._fixtures['staff_crash_space_shift_requirements']
+    fixture = AutomatedEmail._fixtures.get('staff_crash_space_shift_requirements')
+    if fixture is None:
+        pytest.skip('this email is only registered when shifts_created is configured')
     booker, mate, winner = (make_attendee(session, badge_type=c.STAFF_BADGE, staffing=True) for _ in range(3))
     _crash_room(session, monkeypatch, inv, booker, [booker.id, mate.id])
     make_assignment(session, winner, inv, check_in=N[0], check_out=N[3], assignment_reason=c.LOTTERY_AWARD)

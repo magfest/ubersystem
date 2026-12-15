@@ -137,7 +137,8 @@ class Event(MagModel, table=True):
                 if label:
                     panel_tracks.add(label)
         
-        tracks = list(set(tracks) | panel_tracks)
+        # Sorted: set order varies by process, and sync checks compare this dict as a whole.
+        tracks = sorted(set(tracks) | panel_tracks)
 
         return {
             'name': self.name,
@@ -290,6 +291,10 @@ class PanelApplication(MagModel, table=True):
                 dept_name = session.department(self.department).name
 
         self.department_name = dept_name
+
+    @property
+    def managing_accounts(self):
+        return [self.attendee_account] if self.attendee_account else []
 
     @property
     def email(self):

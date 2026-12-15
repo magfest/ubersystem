@@ -1170,7 +1170,7 @@ if c.HOTEL_LOTTERY_STAFF_START or c.HOTEL_LOTTERY_FORM_START:
     HotelLotteryEmailFixture(
         f'{c.EVENT_NAME_AND_YEAR} Hotel Lottery Notification',
         'hotel/award_notification.html',
-        "lambda a: a.status == c.AWARDED and a.booking_url_ready",
+        "lambda a: a.status == c.AWARDED",
         'hotel_lottery_awarded'
     )
 
@@ -1330,6 +1330,21 @@ AutomatedEmailFixture(
     'hotel/new_room_leader.html',
     "lambda ra: ra.leader_email_applies",
     'hotel_room_leader_changed',
+    sender=c.HOTEL_LOTTERY_EMAIL,
+)
+# Queued on the attendee, who may have no lottery entry of their own.
+AutomatedEmailFixture(
+    Attendee,
+    f'Your {c.EVENT_NAME_AND_YEAR} hotel room was cancelled',
+    'hotel/room_cancelled_occupant.html', None,
+    'hotel_room_cancelled_occupant',
+    sender=c.HOTEL_LOTTERY_EMAIL,
+)
+AutomatedEmailFixture(
+    Attendee,
+    f'A roommate left your {c.EVENT_NAME_AND_YEAR} hotel room',
+    'hotel/room_occupant_left.html', None,
+    'hotel_room_occupant_left',
     sender=c.HOTEL_LOTTERY_EMAIL,
 )
 HotelLotteryEmailFixture(

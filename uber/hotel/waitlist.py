@@ -47,8 +47,35 @@ AcceptResult = namedtuple(
     'AcceptResult', 'nights_front nights_back still_waiting')
 
 
+def core_stay(check_in, check_out):
+    """The part of a stay inside the lottery's required nights, or the
+    whole stay when it misses them."""
+    start = max(check_in, c.HOTEL_LOTTERY_CHECKIN_END.date())
+    end = min(check_out, c.HOTEL_LOTTERY_CHECKOUT_START.date())
+    return (start, end) if start < end else (check_in, check_out)
+
+
+def waitlist_note(ra):
+    """' Waitlisted: Wed 1/6.' for a row waiting on nights, else ''."""
+    nights = ra.waitlisted_gap_nights
+    return f" Waitlisted: {', '.join(d.strftime('%a %-m/%-d') for d in nights)}." if nights else ''
+
+
+def _guaranteed(ra):
+    """Secured with a card, or a master-bill room that needs none."""
+    return ra.status == c.SECURED or (
+        ra.status == c.ASSIGNED and not ra.require_cc and not ra.parent_assignment_id)
+
+
+def _guaranteed_sql():
+    return sa.or_(RoomAssignment.status == c.SECURED,
+                  sa.and_(RoomAssignment.status == c.ASSIGNED, ~RoomAssignment.require_cc,
+                          RoomAssignment.parent_assignment_id.is_(None)))
+
+
 def sweep_eligible(ra):
-    """True iff the sweep may serve this assignment: SECURED, bound to
+    """True iff the sweep may serve this assignment: guaranteed (secured,
+    or on the master bill), bound to
     an inventory block, not export-locked, not a group-entry sub-app row
     (those don't hold their own room - the leader's row covers the
     group), and actually waiting on at least one night.
@@ -58,7 +85,7 @@ def sweep_eligible(ra):
     (reconciliation 2) blocks on exactly these rows, and the admin
     demand counts (reconciliation 6) count exactly these rows.
     """
-    if ra.status != c.SECURED or not ra.inventory_id:
+    if not _guaranteed(ra) or not ra.inventory_id:
         return False
     app = ra.lottery_application
     if app is not None and app.entry_type == c.GROUP_ENTRY:
@@ -254,7 +281,7 @@ def fulfill_waitlist(session, inventory_id=None, night_date=None):
     base_q = (session.query(RoomAssignment)
               .outerjoin(LotteryApplication,
                          RoomAssignment.lottery_application_id == LotteryApplication.id)
-              .filter(RoomAssignment.status == c.SECURED,
+              .filter(_guaranteed_sql(),
                       RoomAssignment.inventory_id.isnot(None),
                       # entry_type can be NULL (the unset_entry_type
                       # presave nulls a 0), and SQL three-valued logic
@@ -381,7 +408,7 @@ def accept_waitlist_entry(session, ra, *, require_secured=False):
         raise WaitlistError('Assignment has no inventory block; cannot run '
                             'the capacity check.')
     if require_secured:
-        if ra.status != c.SECURED:
+        if not _guaranteed(ra):
             raise WaitlistError('That assignment is not secured, so the '
                                 'sweep would not serve it.')
         app = ra.lottery_application

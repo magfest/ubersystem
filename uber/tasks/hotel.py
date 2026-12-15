@@ -17,7 +17,18 @@ from uber.utils import localized_now
 
 log = logging.getLogger(__name__)
 
-__all__ = ['expire_unsecured_assignments']
+__all__ = ['expire_unsecured_assignments', 'backfill_hotel_export_room_ids']
+
+
+@celery.schedule(timedelta(minutes=15))
+def backfill_hotel_export_room_ids():
+    """Fill in which rooms each older hotel export listed, for the room audit log."""
+    from uber.hotel.exports import backfill_export_assignment_ids
+    with Session() as session:
+        count = backfill_export_assignment_ids(session)
+        if count:
+            session.commit()
+            log.info('Recorded room ids for %s hotel exports', count)
 
 
 @celery.schedule(timedelta(hours=1))

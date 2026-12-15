@@ -19,15 +19,18 @@
   'childless_parent': 'Suite missing connectors',
   'over_capacity': 'Over capacity',
   'under_capacity': 'Under minimum',
-  'empty_room': 'No occupants',
   'missing_dates': 'Missing dates',
   'inverted_dates': 'Inverted dates',
-  'too_short': 'Stay too short',
   'out_of_range': 'Dates out of range',
   'status_mismatch': 'App / room status mismatch',
   'double_booked': 'Occupant double-booked',
+  'invalid_badge': 'Badge can no longer hold a room',
+  'card_no_deadline': 'Card needed, no deadline',
+  'closed_night': 'Stay includes a closed night',
+  'cancel_unconfirmed': 'Cancellation not confirmed by hotel',
+  'member_not_roomed': 'Group member not on a room',
   'secured_without_payment': 'Secured without payment',
-  'zero_quantity': 'Active inventory at quantity zero',
+  'zero_quantity': 'Active inventory with no rooms',
   'inactive_parent': 'Inactive parent (hotel/type)',
   'type_mismatch': 'Suite/room flag mismatch',
   'partition_overallocated': 'Partition blocks exceed inventory',
@@ -35,7 +38,6 @@
   'oversubscribed_inventory': 'Inventory oversubscribed',
   'oversubscribed_partition': 'Partition oversubscribed',
   'insufficient_connectors': 'Not enough connector inventory',
-  'insufficient_connectors_at_hotel': 'Not enough connector inventory at hotel',
   'broken_connector_config': 'Broken connector config',
   'physical_double_booked': 'Physical room double-booked',
   'physical_block_mismatch': 'Physical room in the wrong block',
@@ -89,6 +91,13 @@
 </form>
 
 {% set _filters_active = severity != 'all' or kind not in ('all', '', None) or search %}
+
+{% for k, cnt in quiet_counts %}
+<p class="text-muted small">
+  {{ cnt }} "{{ kind_labels.get(k, k) }}" issue{{ cnt|pluralize }} not listed.
+  <a href="room_issues?kind={{ k }}">Show them</a>
+</p>
+{% endfor %}
 
 {# Error / Warning badge for a single issue. #}
 {# Every place an admin could go to resolve one issue, best first. Labelled

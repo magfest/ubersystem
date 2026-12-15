@@ -221,6 +221,8 @@
   </button>
 </form>
 
+{{ hotel_macros.audit_log_card(audit_log) }}
+
 {% if map_hotel %}
 {{ hotel_macros.room_map_modal(map_hotel, map_rooms) }}
 {% endif %}

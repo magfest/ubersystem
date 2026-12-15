@@ -175,10 +175,10 @@
           </button>
           </div>
           {% if c.TRANSFERABLE_BADGE_TYPES or attendee.is_transferable %}
-            {% if attendee.is_transferable %}
+            {% if attendee.is_transferable or attendee.transfer_needs_action %}
             <a href="transfer_badge?id={{ attendee.id }}" class="btn btn-secondary">Transfer My Badge</a>
             {% else %}
-            <span class="d-inline-block" tabindex="0" data-bs-toggle="tooltip" title="This badge is not transferable.{% if not attendee.cannot_transfer_reason %} Please{% if attendee.transferable_actions %} {{ attendee.transferable_actions|readable_join }} first, or{% endif %} contact us at {{ c.BADGE_TRANSFERS_EMAIL|email_only }} if you have any questions.{% endif %}">
+            <span class="d-inline-block" tabindex="0" data-bs-toggle="tooltip" title="This badge is not transferable.{% if not attendee.permanent_transfer_blocks %} Please contact us at {{ c.BADGE_TRANSFERS_EMAIL|email_only }} if you have any questions.{% endif %}">
             <a class="btn btn-secondary disabled" aria-disabled="true">Transfer My Badge</a>
             </span>
             {% endif %}

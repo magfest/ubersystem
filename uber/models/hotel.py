@@ -285,6 +285,10 @@ class LotteryApplication(MagModel, table=True):
     @property
     def application_status_str(self):
         app_or_parent = self.app_or_parent
+        if app_or_parent.status == c.NEEDS_CONFIRMATION:
+            who = "you confirm you" if app_or_parent is self else \
+                f"your {c.HOTEL_LOTTERY_GROUP_TERM.lower()} leader confirms they"
+            return f"on hold in the hotel lottery until {who} still want a room"
         if not app_or_parent.complete_or_processed:
             return "NOT entered in the hotel room or suite lottery"
 
@@ -351,6 +355,13 @@ class LotteryApplication(MagModel, table=True):
         return bool(rooms) and all(ra.status == c.EXPIRED for ra in rooms)
 
     @property
+    def reconfirmation_pending(self):
+        """This entrant has been asked to confirm interest and has not since.
+        NEEDS_CONFIRMATION entries sit out lottery runs until they do."""
+        return self.status == c.NEEDS_CONFIRMATION or bool(self.confirmation_requested_at and (
+            not self.last_confirmed_at or self.last_confirmed_at < self.confirmation_requested_at))
+
+    @property
     def can_reenter(self):
         return self.status in [c.PARTIAL, c.WITHDRAWN, c.CANCELLED, c.REMOVED]
 
@@ -371,6 +382,11 @@ class LotteryApplication(MagModel, table=True):
     @property
     def complete_or_processed(self):
         return self.status in [c.COMPLETE, c.PROCESSED] or self.finalized
+
+    @property
+    def has_entry(self):
+        """A finished entry, including one on hold awaiting confirmation."""
+        return self.complete_or_processed or self.status == c.NEEDS_CONFIRMATION
 
     def sync_award_status(self, session):
         """Recompute this application's award state from its rooms: AWARDED
@@ -394,7 +410,8 @@ class LotteryApplication(MagModel, table=True):
         ended = session.query(RoomAssignment).filter(
             RoomAssignment.lottery_application_id == self.id,
             RoomAssignment.status == c.CANCELLED)
-        if self.status in (c.COMPLETE, c.CANCELLED) and live.filter(RoomAssignment.is_released).count():
+        if self.status in (c.COMPLETE, c.NEEDS_CONFIRMATION, c.CANCELLED) \
+                and live.filter(RoomAssignment.is_released).count():
             self.status = c.AWARDED
             session.add(self)
         elif not live.count() and self.status in (c.AWARDED, c.PROCESSED) and ended.count():
@@ -405,6 +422,16 @@ class LotteryApplication(MagModel, table=True):
             self.status = c.COMPLETE
             self.lottery_run_id = None
             session.add(self)
+
+    def release_invites(self, session):
+        """Unlink every room group invite this entry sent and cancel pending ones."""
+        invitees = session.query(LotteryApplication).filter(LotteryApplication.invited_by_id == self.id)
+        for invitee in invitees:
+            if invitee.invite_status == c.INVITE_PENDING:
+                invitee.invite_status = c.INVITE_CANCELLED
+                invitee.invite_token = ''
+            invitee.invited_by_id = None
+            session.add(invitee)
 
     @hybrid_property
     def holds_pending_award(self):
@@ -615,6 +642,8 @@ class LotteryApplication(MagModel, table=True):
     @property
     def homepage_link(self):
         entry_text = 'Suite Lottery Entry' if self.entry_type == c.SUITE_ENTRY else 'Room Lottery Entry'
+        if self.status == c.NEEDS_CONFIRMATION:
+            return f'index?id={self.id}', 'Confirm Lottery Interest'
         if self.status in [c.COMPLETE, c.PROCESSED]:
             prepend = "View " if c.ATTENDEE_ACCOUNTS_ENABLED else ""
             return f'index?attendee_id={self.attendee.id}', f'{prepend}{entry_text}'
@@ -1242,8 +1271,9 @@ class RoomAssignment(MagModel, table=True):
 
     @property
     def changes_locked(self):
-        """Attendees and staff can view this room but not edit or cancel it."""
-        return self.export_locked or self.room_changes_locked or self.staff_managed
+        """Attendees and staff can view this room but not edit or cancel it.
+        An export alone does not lock a room: later exports carry the changes."""
+        return self.room_changes_locked or self.staff_managed
 
     @property
     def staff_managed(self):
@@ -1577,6 +1607,23 @@ class RoomAssignment(MagModel, table=True):
     def cancellation_flips_status(self):
         if self.cancellation_confirmation_number and self.status != c.CANCELLED:
             self.status = c.CANCELLED
+
+    @presave_adjustment
+    def tell_roommates_the_room_ended(self):
+        if self.is_new or self.status not in (c.CANCELLED, c.EXPIRED) \
+                or self.orig_value_of('status') not in (c.ASSIGNED, c.SECURED) or not self.is_released:
+            return
+        from uber.hotel.service import email_room_change
+        if self.status == c.EXPIRED:
+            reason = 'expired'
+        elif self.cancellation_confirmation_number:
+            reason = 'hotel'
+        else:
+            reason = 'cancelled'
+        for occupant in self.occupants or []:
+            if occupant.id != self.attendee_id:
+                email_room_change(self.session, 'hotel_room_cancelled_occupant', occupant, self, reason=reason,
+                                  booker_name=getattr(self, 'cancelled_by_name', ''))
 
     @presave_adjustment
     def ensure_booker_is_occupant(self):
@@ -2056,6 +2103,9 @@ class HotelExportLog(MagModel, table=True):
     filepath: str = ''
     size: int = 0
 
+    # Ids of the rooms the file listed; None until read from the file.
+    assignment_ids: list | None = Field(sa_type=JSONB(none_as_null=True), default=None, nullable=True)
+
 
 class HotelImportFile(MagModel, table=True):
     """A raw confirmation/cancellation file uploaded for a hotel.
@@ -2109,6 +2159,12 @@ class HotelImportFile(MagModel, table=True):
     matched_count: int = 0
     ambiguous_count: int = 0
     unmatched_count: int = 0
+    deleted_count: int = 0
+
+    @property
+    def row_count(self):
+        return ((self.matched_count or 0) + (self.ambiguous_count or 0)
+                + (self.unmatched_count or 0) + (self.deleted_count or 0))
 
     @property
     def effective_status(self):
@@ -2264,3 +2320,19 @@ def _ra_after_delete_demote_app(mapper, connection, target):
         return
     _demote_app_if_no_live_rooms(connection, target.lottery_application_id,
                                  exclude_id=target.id)
+
+
+@_sa_event.listens_for(LotteryApplication, 'before_delete')
+def _app_before_delete_release_links(mapper, connection, target):
+    # Neither FK has an ON DELETE rule, so these rows would block the delete.
+    apps = LotteryApplication.__table__
+    rooms = RoomAssignment.__table__
+    connection.execute(
+        sa.update(apps)
+        .where(apps.c.invited_by_id == target.id)
+        .where(apps.c.invite_status == c.INVITE_PENDING)
+        .values(invite_status=c.INVITE_CANCELLED, invite_token=''))
+    connection.execute(
+        sa.update(apps).where(apps.c.invited_by_id == target.id).values(invited_by_id=None))
+    connection.execute(
+        sa.update(rooms).where(rooms.c.lottery_application_id == target.id).values(lottery_application_id=None))

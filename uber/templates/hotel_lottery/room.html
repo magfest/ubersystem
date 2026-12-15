@@ -57,13 +57,25 @@
     Questions? Contact {{ c.STAFF_EMAIL|email_only|email_to_link }}.
   </div>
 </div>
-{% elif ra.export_locked or locked %}
+{% elif locked %}
 <div class="alert alert-warning d-flex align-items-start gap-2">
   <i class="fa fa-lock fa-lg mt-1"></i>
   <div>
     <strong>This booking has been transferred to the hotel's system.</strong>
     The information shown here may not reflect the realtime state of
-    your reservation. For changes, please contact the hotel directly.
+    your reservation. To change or cancel it, please contact
+    {{ ra.inventory.hotel.name if ra.inventory and ra.inventory.hotel else 'the hotel' }} directly{% if ra.hotel_confirmation_number %}
+    and quote confirmation number <strong>{{ ra.hotel_confirmation_number }}</strong>{% endif %}.
+    Cancelling the reservation cancels it for everyone staying in the room.
+  </div>
+</div>
+{% elif ra.export_locked and not inactive %}
+<div class="alert alert-info d-flex align-items-start gap-2">
+  <i class="fa fa-info-circle fa-lg mt-1"></i>
+  <div>
+    <strong>This booking has been sent to the hotel.</strong>
+    You can still make changes here, but they may take some time to
+    reach the hotel.
   </div>
 </div>
 {% elif inactive %}
@@ -275,16 +287,6 @@
        (or never arrive in dev). Gate the whole display on `cc_token`,
        and show the last-four detail only when we actually have it
        (mirrors secure_room.html's hasCard()/cardSummaryText()). #}
-    {% if ra.export_locked %}
-      <p class="text-muted mb-0">
-        {% if ra.cc_token %}
-          {% if ra.cc_last_four %}Ending in {{ ra.cc_last_four }}{% if ra.cc_card_type %} ({{ ra.cc_card_type }}){% endif %}.{% else %}A card is on file.{% endif %}
-        {% else %}
-          No card on file.
-        {% endif %}
-        Contact the hotel to update the card on this reservation.
-      </p>
-    {% else %}
       {# Big red warning + deadline when this room still needs a card. #}
       {{ room_macros.needs_card_alert(ra, classes='mb-2',
                                       add_hint='Add a card below to guarantee this room.') }}
@@ -329,7 +331,6 @@
           <button type="submit" class="btn btn-primary">Save billing address</button>
         </div>
       </form>
-    {% endif %}
   </div>
 </div>
 {% endif %}
@@ -401,7 +402,7 @@
               {% endif %}
               {% elif occ.id == viewer.id %}
                 <form method="post" action="leave_room" class="d-inline"
-                      onsubmit="return confirm('Leave this room?');">
+                      onsubmit="return confirm('Leave this room? You will lose your place in it and will need a new invite to rejoin. The room leader keeps the room.');">
                   {{ csrf_token() }}
                   <input type="hidden" name="assignment_id" value="{{ ra.id }}" />
                   <input type="hidden" name="attendee_id" value="{{ viewer.id }}" />

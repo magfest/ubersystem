@@ -39,12 +39,12 @@
                     </div><div class="text-center">
                     <span class="badge bg-success">Hotel Lottery: OPEN</span><br/>Closes {{ c.HOTEL_LOTTERY_FORM_DEADLINE|datetime_local("%b %-d", append_ord=True) }}
                 {% endif %}
+                {% elif c.HOTEL_LOTTERY_OPEN %}
+                <span class="badge bg-success">Hotel Lottery: OPEN</span>{% if c.HOTEL_LOTTERY_IN_WINDOW %}<br/>Closes {{ c.HOTEL_LOTTERY_FORM_DEADLINE|datetime_local("%b %-d", append_ord=True) }}{% endif %}
                 {% elif c.BEFORE_HOTEL_LOTTERY_FORM_START %}
                 <span class="badge bg-secondary">Hotel Lottery: NOT OPEN</span><br/>Check back soon!
-                {% elif c.AFTER_HOTEL_LOTTERY_FORM_DEADLINE %}
-                <span class="badge bg-danger">Hotel Lottery: CLOSED</span>
                 {% else %}
-                <span class="badge bg-success">Hotel Lottery: OPEN</span><br/>Closes {{ c.HOTEL_LOTTERY_FORM_DEADLINE|datetime_local("%b %-d", append_ord=True) }}
+                <span class="badge bg-danger">Hotel Lottery: CLOSED</span>
                 {% endif %}
             </div>
             {% endif %}

@@ -43,7 +43,7 @@ from uber.hotel.exports import (booking_columns, booking_export_data,
                                 compute_export_tracking, derive_sync_status,
                                 hotel_activity_timeline, import_changes,
                                 read_stored_file, render_booking_export,
-                                store_export_file, write_hotel_inventory_xlsx,
+                                render_portal_csv, store_export_file, write_hotel_inventory_xlsx,
                                 write_interchange_export)
 from uber.hotel.imports import (apply_cancellation_rows, apply_confirmation_rows,
                                 match_assignments, parse_confirmation_rows,
@@ -60,7 +60,7 @@ from uber.hotel.solver import (LOTTERY_TYPE_BOTH,
                                        filter_inventory_table,
                                        materialize_room_assignments,
                                        solve_lottery)
-from uber.hotel.audit import (annotate_issues, collect_issues,
+from uber.hotel.audit import (QUIET_KINDS, annotate_issues, collect_issues,
                                    filter_issues, get_or_make_issue_note,
                                    group_inventory_issues, group_room_issues,
                                    load_issue_notes, prefetch_issue_relations)
@@ -70,8 +70,8 @@ from uber.hotel.queries import (attendee_name_filter, attendee_search_results,
                                 clamp_page_size, occupancy_by_block_night, paginate)
 from uber.hotel.run_stats import lottery_run_stats
 from uber.hotel.waitlist import (WaitlistError, accept_waitlist_entry,
-                                 sweep_eligible, fulfill_waitlist)
-from uber.utils import (Order, check_csrf, get_page, localized_now,
+                                 sweep_eligible, fulfill_waitlist, waitlist_note)
+from uber.utils import (Order, check_csrf, get_page, listify, localized_now,
                         redirect_with_params, validate_model)
 
 log = logging.getLogger(__name__)
@@ -509,12 +509,11 @@ def _notify_partition_owners_of_inventory_change(session, partition, change_desc
     for grant in grants:
         if not grant.admin_account or not grant.admin_account.attendee:
             continue
-        recipient = grant.admin_account.attendee
         EmailService.queue_email(
-            session, 'hotel_lottery_inventory_changed_owner', partition,
+            session, 'hotel_lottery_inventory_changed_owner', grant.admin_account.attendee,
             subject=f"{c.EVENT_NAME_AND_YEAR}: Inventory change in {partition.name}",
             data={
-            'attendee': recipient, 'partition': partition,
+            'partition_name': partition.name, 'partition_id': partition.id,
             'change_description': change_description,
         })
 
@@ -646,6 +645,24 @@ def _apply_index_filters(session, applications, filters):
     return applications
 
 
+def _reconfirm_pool(session, search_text, filters):
+    """Entries a lottery run would consider (see build_eligible_applications),
+    plus those already asked and still on hold, narrowed by the index page's
+    search and advanced filters. Roommates are left out: they follow their
+    leader's answer."""
+    applications = session.query(LotteryApplication)
+    if search_text:
+        results, _message = _search(session, search_text)
+        applications = results if results is not None else applications.filter(sa.false())
+    applications = _apply_index_filters(session, applications, filters)
+    return applications.filter(
+        LotteryApplication.status.in_([c.COMPLETE, c.NEEDS_CONFIRMATION]),
+        LotteryApplication.entry_type != c.GROUP_ENTRY,
+        LotteryApplication.parent_application_id == None,  # noqa: E711
+        LotteryApplication.attendee.has(Attendee.hotel_lottery_eligible == True),  # noqa: E712
+        ~LotteryApplication.holds_pending_award)
+
+
 def _index_stats(session):
     """Headline entry counts for the index page: every application, the
     complete + hotel-eligible pool, and that pool's suite/room splits."""
@@ -749,9 +766,37 @@ class Root:
             'order':          Order(order),
             'search_count':   count,
             'advanced_filters': advanced_filters,
+            'reconfirm_count': _reconfirm_pool(session, search_text, advanced_filters).count(),
             **stats,
             **_picker_context(session),
         }
+
+    def request_reconfirmation(self, session, search_text='', csrf_token=None, **params):
+        """Move every eligible entry in the current index view to
+        NEEDS_CONFIRMATION and email its entrant a link to confirm they still
+        want a room. Confirming (hotel_lottery.confirm_interest) restores COMPLETE.
+        An entry already on hold is left as it is and only emailed again."""
+        search_text = search_text.strip()
+        filters = _parse_index_filters(params)
+        if cherrypy.request.method != 'POST':
+            raise HTTPRedirect(redirect_with_params('index', search_text=search_text, **filters))
+        check_csrf(csrf_token)
+
+        now = datetime.now(UTC)
+        applications = _reconfirm_pool(session, search_text, filters).all()
+        for app in applications:
+            waiting = app.status == c.NEEDS_CONFIRMATION
+            if not waiting:
+                app.status = c.NEEDS_CONFIRMATION
+                app.confirmation_requested_at = now
+                session.add(app)
+            # replace_unsent: a request still waiting to send is not doubled up.
+            EmailService.queue_email(session, 'hotel_lottery_confirm_interest', app, replace_unsent=waiting)
+        session.commit()
+        count = len(applications)
+        raise HTTPRedirect(redirect_with_params(
+            'index', search_text=search_text, **filters,
+            message=f"{count} entr{'y' if count == 1 else 'ies'} asked to confirm interest."))
 
     def feed(self, session, message='', page='1', who='', what='', action=''):
         feed = session.query(Tracking).filter(Tracking.model == 'LotteryApplication').order_by(Tracking.when.desc())
@@ -1029,6 +1074,11 @@ class Root:
             dt = (localized_now() + timedelta(hours=c.HOTEL_LOTTERY_GUARANTEE_HOURS)).strftime('%Y-%m-%d')
             run_deadline_date = datetime.strptime(dt + ' 23:59', '%Y-%m-%d %H:%M').date()
 
+        # Release the run first so the award emails rendered on save see the rooms.
+        lottery_run.status = c.LOTTERY_AWARDED
+        lottery_run.awarded_at = datetime.now(UTC)
+        session.flush()
+
         for app in applications:
             app.status = c.AWARDED
             session.add(app)
@@ -1051,8 +1101,6 @@ class Root:
                 if occupant.id not in current:
                     ra.occupants.remove(occupant)
 
-        lottery_run.status = c.LOTTERY_AWARDED
-        lottery_run.awarded_at = datetime.now(UTC)
         session.commit()
         raise HTTPRedirect('lottery_run_detail?id={}&message={}', id,
                            f"{len(applications)} entries awarded.")
@@ -1566,6 +1614,19 @@ class Root:
                           content_type=entry.content_type or
                           'application/octet-stream')
 
+    def hotel_export_file_csv(self, session, id):
+        """A retained JSON (API) export as the hotel portal's CSV."""
+        entry = session.query(HotelExportLog).get(id)
+        if not entry:
+            raise cherrypy.HTTPError(404, 'That export file is not retained.')
+        filename, data, error = render_portal_csv(entry)
+        if error:
+            raise cherrypy.HTTPError(404, error)
+        cherrypy.response.headers['Content-Type'] = 'text/csv'
+        cherrypy.response.headers['Content-Disposition'] = \
+            f'attachment; filename="{filename}"'
+        return data
+
     @ajax_gettable
     def hotel_change_details(self, session, hotel_id, start='', end=''):
         """Room changes for the exports page's change-row modal."""
@@ -1824,6 +1885,7 @@ class Root:
             timeline_hotel = all_hotels[0]
 
         from uber.hotel.exports import unprocessed_imports
+        from uber.hotel.hotel_view import unconfirmed_gone_rooms
         from uber.models.hotel import ImportMappingTemplate
 
         return {
@@ -1834,6 +1896,7 @@ class Root:
                          if timeline_hotel else []),
             'all_hotels': all_hotels,
             'pending_uploads': unprocessed_imports(session),
+            'unconfirmed_gone': unconfirmed_gone_rooms(session),
             'import_templates': session.query(ImportMappingTemplate).filter_by(
                 active=True).order_by(ImportMappingTemplate.name).all(),
         }
@@ -1841,9 +1904,8 @@ class Root:
     def upload_confirmation_file(self, session, hotel_id=None, message='', **params):
         """Admin upload of a hotel confirmation/cancellation file.
 
-        Uses the same parsing, application, and file retention as the
-        uber-vault hotel portal, so admin-uploaded files appear in the exports
-        list alongside portal uploads.
+        Uses the same parsing and file retention as the uber-vault hotel
+        portal. Nothing is applied here; the upload is held for review.
         """
         if cherrypy.request.method != 'POST':
             raise HTTPRedirect('export_tracking')
@@ -1877,22 +1939,19 @@ class Root:
         # only flushes.
         session.commit()
 
-        record = result.get('record')
-        if record is not None:
-            review = mapping.prepare_import_review(
-                session, record, raw, filename, template=template)
-            session.commit()
-            if review:
-                raise HTTPRedirect(
-                    'review_import?id={}&message={}', record.id,
-                    f"Read {review['total']} row(s) with the "
-                    f"{review['template_name']} format. Review the changes below.")
+        record = result['record']
+        review = mapping.prepare_import_review(
+            session, record, raw, filename, template=template)
+        session.commit()
 
-        if result.get('error'):
-            message = f"File saved, but could not be parsed: {result['error']}"
+        if review:
+            message = (f"Read {review['total']} row(s) with the "
+                       f"{review['template_name']} format. Review the changes below.")
+        elif record.parse_error:
+            message = f"File saved, but could not be read: {record.parse_error}"
         else:
-            message = f"Imported {result['updated']} update(s), {result['unchanged']} unchanged."
-        raise HTTPRedirect('export_tracking?message={}', message)
+            message = "File saved, but no format recognized it. Choose a format to read it with."
+        raise HTTPRedirect('review_import?id={}&message={}', record.id, message)
 
     def import_templates(self, session, message=''):
         """The saved upload formats, with what each one is used by."""
@@ -2092,6 +2151,7 @@ class Root:
         review worked through over several sittings needs to be linkable.
         """
         from uber.hotel import mapping
+        from uber.models.hotel import ImportMappingTemplate
 
         record = session.query(HotelImportFile).get(id)
         if not record:
@@ -2100,27 +2160,28 @@ class Root:
         page_num = max(1, int(page or 1))
         page_size = 50
 
-        rows = list(record.parsed_rows or [])
-        total_rows = ((record.matched_count or 0) + (record.ambiguous_count or 0)
-                      + (record.unmatched_count or 0))
-        # Files above the storage cap keep only a slice in JSONB; anything
-        # a filter or a later page might need comes from the file on disk.
-        if len(rows) < total_rows and (
-                filter != 'all' or page_num * page_size > len(rows)):
-            rows = mapping.full_parsed_rows(session, record)
+        # Uploads from before every row was stored are completed from the file on disk.
+        rows = mapping.full_parsed_rows(session, record)
+        total_rows = record.row_count
 
         assignment_ids = {aid for row in rows for aid in row.get('assignment_ids', [])}
-        by_id = {}
+        by_id, deleted_by_id = {}, {}
         if assignment_ids:
             by_id = {str(ra.id): ra for ra in session.query(RoomAssignment).filter(
                 RoomAssignment.id.in_(assignment_ids)).all()}
+            if any(row.get('status') == 'deleted' for row in rows):
+                from uber.hotel.hotel_view import gone_rooms
+                deleted_by_id = {g.assignment_id: g for g in gone_rooms(session, record.hotel_id)
+                                 if g.assignment_id in assignment_ids}
 
         # The comparison is recomputed here rather than stored, so a value
         # synced a moment ago stops showing as changed.
         prepared = []
         for row in rows:
             ids = row.get('assignment_ids', [])
-            primary = by_id.get(ids[0]) if len(ids) == 1 else None
+            # Our own confirmation number matches every room on a booking.
+            primary = by_id.get(ids[0]) if ids and (
+                len(ids) == 1 or row.get('status') == 'matched') else None
             via = row.get('via', '')
             diff = mapping.diff_row(primary, row.get('mapped', {}), via=via) if primary else []
             prepared.append({
@@ -2131,13 +2192,15 @@ class Root:
                 'mapped': row.get('mapped', {}),
                 'assignment': primary,
                 'candidates': [by_id[i] for i in ids if i in by_id],
+                'ids': ids,
+                'deleted_rooms': [deleted_by_id[i] for i in ids if i in deleted_by_id],
                 'diff': diff,
                 'changed': [d for d in diff if d['changed']],
             })
 
         if filter == 'changed':
             prepared = [r for r in prepared if r['changed']]
-        elif filter in ('ambiguous', 'unmatched', 'matched'):
+        elif filter in ('ambiguous', 'unmatched', 'matched', 'deleted'):
             prepared = [r for r in prepared if r['status'] == filter]
 
         total = len(prepared)
@@ -2147,6 +2210,19 @@ class Root:
         page_count = max(1, (total + page_size - 1) // page_size)
         page_num = min(page_num, page_count)
         window = prepared[(page_num - 1) * page_size:page_num * page_size]
+
+        from uber.hotel.hotel_view import room_id_context, tracked_room
+        for row in window:
+            if row['status'] == 'deleted':
+                # Gone from a hotel never sent it: what its tracked deletion says.
+                found = {room.assignment_id for room in row['deleted_rooms']}
+                row['deleted_rooms'] += [room for room in (
+                    tracked_room(session, i) for i in row['ids'] if i not in found) if room]
+            room_id = row['mapped'].get('match.assignment_id')
+            context = room_id_context(session, room_id) if room_id else None
+            if context and row['status'] != 'deleted' and not (
+                    context[0] == 'room' and context[1] in row['candidates']):
+                row['room_context'] = context
 
         return {
             'record': record,
@@ -2159,9 +2235,48 @@ class Root:
                 'matched': record.matched_count,
                 'ambiguous': record.ambiguous_count,
                 'unmatched': record.unmatched_count,
+                'deleted': record.deleted_count,
             },
+            'import_templates': session.query(ImportMappingTemplate).filter_by(
+                active=True).order_by(ImportMappingTemplate.name).all(),
+            'bulk_fields': [(key, mapping.TARGETS_BY_KEY[key]['label'])
+                            for key in mapping.BULK_KEYS
+                            if any(key in (r.get('mapped') or {})
+                                   for r in (record.parsed_rows or []))],
             'message': message,
         }
+
+    def reread_import(self, session, id='', template_id='', csrf_token=None):
+        """Read a held upload again, with another format or the current
+        version of its own. Replaces its frozen rows; bookings are untouched."""
+        from uber.hotel import mapping
+
+        _require_post_csrf({'csrf_token': csrf_token}, redirect='export_tracking')
+
+        record = session.query(HotelImportFile).get(id)
+        if not record:
+            raise HTTPRedirect('export_tracking?message={}', 'Upload not found.')
+        if not record.filepath or not os.path.exists(record.filepath):
+            raise HTTPRedirect('review_import?id={}&message={}', record.id,
+                               'That stored upload is no longer on disk.')
+        with open(record.filepath, 'rb') as f:
+            raw = f.read()
+
+        template = mapping.detect_upload_template(
+            session, raw, record.filename, hotel=record.hotel,
+            template_id=template_id or None)
+        review = mapping.prepare_import_review(
+            session, record, raw, record.filename, template=template)
+        session.commit()
+
+        if review:
+            message = (f"Read {review['total']} row(s) with the "
+                       f"{review['template_name']} format.")
+        elif record.parse_error:
+            message = f"Could not read the file: {record.parse_error}"
+        else:
+            message = 'No format recognized this file. Choose one to read it with.'
+        raise HTTPRedirect('review_import?id={}&message={}', record.id, message)
 
     @ajax
     def sync_import_value(self, session, file_id='', row_index='', field='',
@@ -2178,12 +2293,8 @@ class Root:
         if not record or not ra:
             return {'error': 'That upload or booking no longer exists.'}
 
-        row = next((r for r in (record.parsed_rows or [])
+        row = next((r for r in mapping.full_parsed_rows(session, record)
                     if str(r.get('index')) == str(row_index)), None)
-        if row is None:
-            # Rows past the storage cap live only in the retained file.
-            row = next((r for r in mapping.full_parsed_rows(session, record)
-                        if str(r.get('index')) == str(row_index)), None)
         if row is None:
             return {'error': 'That row is no longer in this upload.'}
 
@@ -2244,6 +2355,31 @@ class Root:
             'room': ra.room_summary,
             'confirmation': ra.hotel_confirmation_number or '',
         } for ra in found]}
+
+    def apply_import_fields(self, session, id='', fields=None, csrf_token=None):
+        """Apply the chosen fields of every matched row to its booking."""
+        from uber.hotel import mapping
+        from uber.hotel.imports import apply_fields
+
+        _require_post_csrf({'csrf_token': csrf_token}, redirect='export_tracking')
+
+        record = session.query(HotelImportFile).get(id)
+        if not record:
+            raise HTTPRedirect('export_tracking?message={}', 'Upload not found.')
+
+        keys = [key for key in listify(fields or []) if key in mapping.BULK_KEYS]
+        if not keys:
+            raise HTTPRedirect('review_import?id={}&message={}', record.id,
+                               'Choose at least one field to apply.')
+
+        result = apply_fields(session, record, keys)
+        session.commit()
+        message = (f"Updated {result['updated']} row(s); "
+                   f"{result['unchanged']} already matched.")
+        if result['failed']:
+            message += (f" {result['failed']} value(s) could not be applied and "
+                        "are still listed under With changes.")
+        raise HTTPRedirect('review_import?id={}&message={}', record.id, message)
 
     def mark_import_processed(self, session, id='', status='processed',
                               csrf_token=None):
@@ -3586,7 +3722,7 @@ class Root:
                     raise HTTPRedirect(
                         'assign_room?id={}&message={}',
                         assignment.id,
-                        'Assignment saved.')
+                        'Assignment saved.' + waitlist_note(assignment))
 
         # Scope option lists to what the actor is allowed to see
         picker = _picker_context(session)
@@ -4035,7 +4171,7 @@ class Root:
                                'Inventory is required to add a room.')
 
         try:
-            create_room_assignment(
+            ra = create_room_assignment(
                 session,
                 attendee_id=app.attendee_id,
                 inventory_id=inventory_id,
@@ -4051,7 +4187,7 @@ class Root:
         except RoomAssignmentError as e:
             raise HTTPRedirect('form?id={}&message={}', application_id, e.message)
         session.commit()
-        raise HTTPRedirect('form?id={}&message={}', application_id, 'Room added.')
+        raise HTTPRedirect('form?id={}&message={}', application_id, 'Room added.' + waitlist_note(ra))
 
     def update_room_assignment(self, session, application_id, assignment_id,
                                csrf_token=None, **params):
@@ -4123,6 +4259,32 @@ class Root:
     # the canonical "edit this specific room" surface, reachable from
     # the cross-section Rooms list.
 
+    def room_history(self, session, id='', message=''):
+        """What is left of a room that no longer exists: its tracked
+        deletion, and its audit log of changes, exports and hotel files."""
+        from types import SimpleNamespace
+        from uuid import UUID
+        from uber.hotel.assignment_log import assignment_audit_log
+        from uber.hotel.hotel_view import tracked_room
+
+        try:
+            id = str(UUID(str(id).strip()))
+        except ValueError:
+            raise HTTPRedirect('rooms?message={}', 'Room not found.')
+        if session.get(RoomAssignment, id):
+            raise HTTPRedirect('edit_room_assignment?id={}', id)
+        room = tracked_room(session, id)
+        audit_log = assignment_audit_log(session, SimpleNamespace(id=id))
+        if not room and not audit_log:
+            raise HTTPRedirect('rooms?message={}', 'Nothing is recorded about that room.')
+        return {
+            'room_id': id,
+            'room': room,
+            'attendee': session.get(Attendee, room.attendee_id) if room and room.attendee_id else None,
+            'audit_log': audit_log,
+            'message': message,
+        }
+
     def edit_room_assignment(self, session, id, message=''):
         ra = session.query(RoomAssignment).get(id)
         if not ra:
@@ -4136,11 +4298,13 @@ class Root:
                 str(pb.inventory_id), []).append(str(pb.partition_id))
 
         from uber.hotel import physical as hotel_physical
+        from uber.hotel.assignment_log import assignment_audit_log
         map_hotel = ra.inventory.hotel if ra.inventory else None
         if map_hotel and not map_hotel.map_svg:
             map_hotel = None
         return {
             'assignment': ra,
+            'audit_log': assignment_audit_log(session, ra),
             'partitions': picker['partitions'],
             'inventory_blocks': picker['inventory_blocks'],
             'inventory_partitions_map': inventory_partitions_map,
@@ -4556,34 +4720,9 @@ class Root:
         """Cross-check every live RoomAssignment and produce a list of
         validation issues.
 
-        Issue types currently detected:
-          - orphan_connector: connector's parent_assignment_id doesn't
-            resolve to a live assignment for the same attendee.
-          - childless_parent: parent suite is awarded but one or more
-            of its required connector children are missing or short.
-          - over_capacity: occupants count > inventory.capacity.
-          - under_capacity: occupants count < inventory.min_capacity.
-          - empty_room: zero occupants assigned (no booker name on file
-            for the hotel - they'll reject the reservation).
-          - missing_dates: assigned_check_in_date or
-            assigned_check_out_date is null.
-          - inverted_dates: check_in_date >= check_out_date.
-          - too_short: stay length < 1 night.
-          - out_of_range: check-in before HOTEL_LOTTERY_CHECKIN_START
-            or check-out after HOTEL_LOTTERY_CHECKOUT_END.
-          - status_mismatch: app.status doesn't match its rooms
-            (e.g. has rooms but status==COMPLETE; no rooms but
-            status==AWARDED). Caught by the model listener under normal
-            use; this is the audit backstop.
-          - double_booked: same attendee is an occupant on two rooms
-            whose dates overlap.
-          - secured_without_payment: self-pay room flipped to SECURED
-            without a captured CC vault token. The hotel will treat the
-            reservation as unguaranteed; master-bill rooms exempt.
-
-        Plus the inventory/configuration checks registered in
-        uber.hotel.audit.INVENTORY_CHECKS (oversubscription,
-        partition misconfiguration, connector capacity, etc.).
+        The checks and what each kind means live in uber.hotel.audit
+        (ROOM_CHECKS and INVENTORY_CHECKS). Kinds in QUIET_KINDS are left
+        out unless the report is filtered to them.
         """
         issues, inv_issues = collect_issues(session)
 
@@ -4600,6 +4739,15 @@ class Root:
         shown_inv = [i for i in inv_issues if not i['hidden']]
         hidden_inv = [i for i in inv_issues if i['hidden']]
 
+        # Counted before the quiet kinds are dropped so the dropdown still offers them.
+        kind_counts = {}
+        for iss in shown_room + shown_inv:
+            k = iss.get('kind') or 'unknown'
+            kind_counts[k] = kind_counts.get(k, 0) + 1
+        kind_options = sorted(kind_counts.items())
+        quiet_counts = sorted((k, n) for k, n in kind_counts.items() if k in QUIET_KINDS and k != kind)
+        shown_room = [i for i in shown_room if i['kind'] not in QUIET_KINDS or i['kind'] == kind]
+
         counts = {'error': 0, 'warning': 0}
         for iss in shown_room:
             counts[iss['severity']] = counts.get(iss['severity'], 0) + 1
@@ -4607,13 +4755,6 @@ class Root:
         for iss in shown_inv:
             inv_counts[iss['severity']] = inv_counts.get(iss['severity'], 0) + 1
         hidden_count = len(hidden_room) + len(hidden_inv)
-
-        # Per-kind counts across the SHOWN issue sets, for the dropdown.
-        kind_counts = {}
-        for iss in shown_room + shown_inv:
-            k = iss.get('kind') or 'unknown'
-            kind_counts[k] = kind_counts.get(k, 0) + 1
-        kind_options = sorted(kind_counts.items())
 
         shown_room = filter_issues(shown_room, severity, kind, needle)
         shown_inv = filter_issues(shown_inv, severity, kind, needle)
@@ -4659,6 +4800,7 @@ class Root:
             'severity': severity,
             'kind': kind,
             'kind_options': kind_options,
+            'quiet_counts': quiet_counts,
             'search': search,
             'message': message,
         }

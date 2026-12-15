@@ -1,5 +1,9 @@
 {% extends "base.html" %}{% set admin_area=True %}
 {% set title_text = "Guidebook Updates" %}
+{% set auto_sync = c.GUIDEBOOK_AUTO_SYNC %}
+{% set approve_item_label = "Approve" if auto_sync else "Mark Synced" %}
+{% set approve_all_label = "Approve All" if auto_sync else "Mark All Synced" %}
+{% set approve_all_title = "Approve all ${label} items?" if auto_sync else "Mark all ${label} items as updated?" %}
 {% block content %}
 
 <style type="text/css">
@@ -11,7 +15,7 @@
     form = $(btn).closest('form');
     bootbox.confirm({
         backdrop: true,
-        title: `Mark all ${label} items as updated?`,
+        title: `{{ approve_all_title }}`,
         message: `<p>All ${label} items will be marked as updated in Guidebook and removed from this list.
                   As a precaution, any ${label} items that were updated since you loaded this page will
                   be excluded.</p><p>It may take a few minutes for changes to show on this page. Proceed?</p>`,
@@ -99,6 +103,9 @@
   <a href="schedule_guidebook_xlsx?new_only=true" class="btn btn-primary">New Schedule Items XLSX</a>
   </div>
 </div>
+{% if auto_sync %}
+<p>Approved changes reach Guidebook within a few minutes. Look at each image before you approve it.</p>
+{% endif %}
 
 <div class="d-flex justify-content-end gap-3 mb-3">
   <div>
@@ -120,6 +127,9 @@
         <div class="col"><button type="submit" class="btn btn-success" onClick="form.action='export_guidebook_zip';">Download Images ZIP</button></div>
       </div>
     </form>
+    {% if auto_sync %}
+    <div class="form-text">Downloading the Data XLSX marks every exported item synced, which approves its images. Use Approve below instead.</div>
+    {% endif %}
   </div>
 </div>
 
@@ -161,7 +171,7 @@
           <input type="hidden" name="selected_model" value="schedule" />
           <input type="hidden" name="id_list" value="{{ schedule_updates|map(attribute='id')|join(',') }}" />
           <input type="hidden" name="sync_time" value="{{ now }}" />
-          <button type="button" class="btn btn-success" onClick="confirmSyncAll(this, 'schedule')">Mark All Synced</button>
+          <button type="button" class="btn btn-success" onClick="confirmSyncAll(this, 'schedule')">{{ approve_all_label }}</button>
         </form>
         <p>Items in <span class="changed">red italics</span> has been changed since the last sync.</p>
       </div>
@@ -216,7 +226,7 @@
                   <input type="hidden" name="id" value="{{ result.id }}" />
                   <input type="hidden" name="sync_time" value="{{ now }}" />
                   <input type="hidden" name="sync_data" value='{{ current_data|tojson }}' />
-                  <button type="button" class="btn btn-success sync-item">Mark Synced</button>
+                  <button type="button" class="btn btn-success sync-item">{{ approve_item_label }}</button>
                 </form>
                 </div>
             </td>
@@ -237,7 +247,7 @@
           <input type="hidden" name="selected_model" value="{{ model }}" />
           <input type="hidden" name="id_list" value="{{ cl_updates[label]|map(attribute='id')|join(',') }}" />
           <input type="hidden" name="sync_time" value="{{ now }}" />
-          <button type="button" class="btn btn-success" onClick="confirmSyncAll(this, '{{ label|lower }}')">Mark All Synced</button>
+          <button type="button" class="btn btn-success" onClick="confirmSyncAll(this, '{{ label|lower }}')">{{ approve_all_label }}</button>
         </form>
         <p>Items in <span class="changed">red italics</span> has been changed since the last sync.</p>
       </div>
@@ -290,7 +300,7 @@
                 <input type="hidden" name="id" value="{{ result.id }}" />
                 <input type="hidden" name="sync_time" value="{{ now }}" />
                 <input type="hidden" name="sync_data" value='{{ current_data|tojson }}' />
-                <button type="button" class="btn btn-success sync-item">Mark Synced</button>
+                <button type="button" class="btn btn-success sync-item">{{ approve_item_label }}</button>
               </form>
               </div>
             </td>

@@ -20,7 +20,7 @@
         You can <a href="{{ c.URL_BASE }}/hotel_lottery/confirm?id={{ app.id }}" target="_blank">view and update your group's reservation here</a>, or
         {% else %}
         Your group's reservation is <strong>not</strong> confirmed yet.
-        Please <a href="{{ c.URL_BASE }}/hotel_lottery/confirm?id={{ app.id }}" target="_blank">click here to put a card down</a> to guarantee the reservation by {{ app.guarantee_deadline|datetime_local('%A, %B %-d') }}.
+        Please <a href="{{ c.URL_BASE }}/hotel_lottery/confirm?id={{ app.id }}" target="_blank">click here to put a card down</a> to guarantee the reservation{% if app.guarantee_deadline %} by {{ app.guarantee_deadline|datetime_local('%A, %B %-d') }}{% else %} as soon as possible{% endif %}.
         The credit card you provide will have a refundable one-night deposit charged to it within a week.
         You may receive a second email alongside this one if the deadline for putting your card down is imminent.
         </p><p>You can also

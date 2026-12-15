@@ -59,6 +59,10 @@ class MITSTeam(MagModel, table=True):
     email_model_name: ClassVar = 'team'
 
     @property
+    def managing_accounts(self):
+        return [self.attendee_account] if self.attendee_account else []
+
+    @property
     def accepted(self):
         return self.status == c.ACCEPTED
 

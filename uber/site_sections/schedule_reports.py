@@ -7,7 +7,7 @@ from sqlalchemy import func, or_
 from uber.config import c
 from uber.decorators import all_renderable, ajax, multifile_zipfile, xlsx_file, _set_response_filename
 from uber.files import FileService
-from uber.models import Event,File
+from uber.models import Event
 from uber.utils import filename_safe, localized_now, GuidebookUtils
 from uber.tasks.panels import sync_guidebook_models
 
@@ -20,13 +20,13 @@ class Root:
         cl_updates, schedule_updates, image_updates = GuidebookUtils.get_changed_models(session)
 
         image_data = defaultdict(dict)
-        cl_updates_ids = [x.id for xs in cl_updates.values() for x in xs]
-        existing_headers = session.query(File).filter(File.fk_id.in_(cl_updates_ids), File.flags['guidebook_header'].astext == 'true')
-        existing_thumbnails = session.query(File).filter(File.fk_id.in_(cl_updates_ids), File.flags['guidebook_thumbnail'].astext == 'true')
-        for header in existing_headers:
-            image_data[header.fk_id]['guidebook_header'] = header
-        for thumbnail in existing_thumbnails:
-            image_data[thumbnail.fk_id]['guidebook_thumbnail'] = thumbnail
+        records = {record.id: record for xs in cl_updates.values() for record in xs}
+        parent_ids = {record_id: GuidebookUtils.image_parent_ids(record) for record_id, record in records.items()}
+        files_by_parent = FileService.files_by_fk_id(
+            session, [x for ids in parent_ids.values() for x in ids], or_flags=list(GuidebookUtils.IMAGE_FLAGS))
+        for record_id, ids in parent_ids.items():
+            image_data[record_id] = GuidebookUtils.newest_guidebook_files(
+                [file for parent_id in ids for file in files_by_parent.get(parent_id, [])])
 
         return {
             'message': message,

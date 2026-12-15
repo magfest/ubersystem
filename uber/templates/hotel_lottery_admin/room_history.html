@@ -1,0 +1,38 @@
+{% extends "base.html" %}{% set admin_area=True %}
+{% import 'hotel_lottery_admin/_macros.html' as hotel_macros with context %}
+{% block title %}Deleted Room{% endblock %}
+{% block content %}
+
+{% include 'hotel_lottery_admin/nav.html' %}
+
+<h2>Deleted room <small class="text-muted"><code>{{ room_id }}</code></small></h2>
+
+{% if room %}
+{% set b = room.booking %}
+<div class="card card-body mb-3">
+  <dl class="row mb-0 small">
+    <dt class="col-sm-3">Guest</dt>
+    <dd class="col-sm-9">
+      {% if attendee %}<a href="../registration/form?id={{ attendee.id }}">{{ b.legal_first_name }} {{ b.legal_last_name }}</a>
+      {% else %}<span class="text-muted">no longer registered</span>{% endif %}
+      {% if b.email %}<span class="text-muted ms-1">{{ b.email }}</span>{% endif %}
+    </dd>
+    <dt class="col-sm-3">Room</dt>
+    <dd class="col-sm-9">
+      {{ b.room_type or b.suite_type or 'Room' }} at {{ b.hotel or 'an unknown hotel' }},
+      {{ b.check_in_date or '?' }} to {{ b.check_out_date or '?' }}
+    </dd>
+    <dt class="col-sm-3">Our confirmation #</dt><dd class="col-sm-9">{{ b.confirmation_num or '-' }}</dd>
+    <dt class="col-sm-3">Hotel confirmation #</dt><dd class="col-sm-9">{{ room.hotel_number or '-' }}</dd>
+    {% if b.room_number %}<dt class="col-sm-3">Room number</dt><dd class="col-sm-9">{{ b.room_number }}</dd>{% endif %}
+    <dt class="col-sm-3">Deleted</dt>
+    <dd class="col-sm-9">{{ room.removed_at|datetime_local("%Y-%m-%d %H:%M %Z") }} by {{ room.removed_by or 'unknown' }}</dd>
+  </dl>
+</div>
+{% else %}
+<p class="text-muted">No deletion of this room was recorded. This is everything else we know about it.</p>
+{% endif %}
+
+{{ hotel_macros.audit_log_card(audit_log) }}
+
+{% endblock content %}

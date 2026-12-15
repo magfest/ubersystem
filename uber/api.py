@@ -24,14 +24,15 @@ from uber.config import c
 from uber.errors import CSRFException
 from uber.models import (AdminAccount, ApiToken, Attendee, AttendeeAccount, Attraction, AttractionFeature, AttractionEvent,
                          ArtShowApplication, ArtistMarketplaceApplication, BadgeInfo, Department, DeptMembership,
-                         DeptRole, Event, IndieJudge, IndieStudio, Job, Session, Shift, Group,
+                         DeptRole, Event, EventLocation, IndieJudge, IndieStudio, Job, Session, Shift, Group,
                          GuestGroup, LotteryApplication)
 from uber.models.hotel import (HotelExportLog, HotelRoomInventory, InventoryPartition, LotteryHotel,
                                RoomAssignment, room_assignment_occupant)
 from uber.hotel.queries import shared_room_eligible_query
 from uber.models.badge_printing import PrintJob
 from uber.serializer import serializer
-from uber.utils import check, check_csrf, normalize_email_legacy, normalize_newlines, is_listy
+from uber.utils import (check, check_csrf, normalize_email_legacy, normalize_newlines, is_listy,
+                        GuidebookUtils)
 
 log = logging.getLogger(__name__)
 
@@ -1851,6 +1852,10 @@ class HotelLookup:
         admin spreadsheet export (see uber.hotel.exports.booking_dict);
         the legacy duplicate alias keys (`room_id`,
         `hotel_cancellation_number`, `last_modified`, `assigned_*`) are gone.
+        Every room an earlier export to the hotel listed is accounted for:
+        after the current rooms come those since expired or cancelled, as
+        they stand, then those deleted or moved to another hotel, as last
+        sent, with status 'Deleted' and is_cancelled and is_deleted true.
 
         `exported_by` is the portal username of whoever pulled the export,
         shown in the Who column of the exports page. Optional, so an older
@@ -1864,6 +1869,7 @@ class HotelLookup:
         """
         who = str(exported_by or '').strip()[:255] or 'api'
         from uber.hotel.exports import booking_dict, resolve_lottery_hotel
+        from uber.hotel.hotel_view import earlier_bookings
         from uber.hotel.queries import exported_assignments_for_hotel
 
         with Session() as session:
@@ -1907,12 +1913,10 @@ class HotelLookup:
                 if prev and prev[0]:
                     last_export_time = prev[0].isoformat()
 
-            bookings = []
-            hotels_exported = set()
-            for ra in assignments:
-                bookings.append(booking_dict(ra, ra.lottery_application))
-                if ra.inventory and ra.inventory.hotel_id:
-                    hotels_exported.add(str(ra.inventory.hotel_id))
+            bookings = [booking_dict(ra, ra.lottery_application) for ra in assignments]
+            for hotel_id in sorted(export_hotel_ids):
+                bookings += earlier_bookings(session, hotel_id, inventory_ids=inv_ids)
+            hotels_exported = {b['hotel_id'] for b in bookings if b['hotel_id']}
 
             # Retain what each hotel actually pulled, the same way the
             # dashboard download does, so the exports page can reproduce
@@ -1938,19 +1942,12 @@ class HotelLookup:
     @api_auth('api_update')
     def import_confirmation_file(self, reference=None, filename=None, file=None, uploaded_by=None):
         """
-        Apply hotel confirmation and/or cancellation numbers from an uploaded file.
+        Receive a hotel's confirmation/cancellation or room-list file.
 
         uber-vault forwards the raw uploaded file (base64) verbatim and ubersystem
-        owns parsing. Supports CSV and XLSX (first sheet, first row is the header).
-        Columns are matched case-insensitively with spaces treated as underscores:
-
-          - confirmation_num (required key; identifies the attendee booking)
-          - hotel_confirmation_number (optional)
-          - hotel_cancellation_number (optional)
-
-        A file may carry either or both hotel-number columns; whichever are
-        present are applied, keyed by confirmation_num. Unknown columns are
-        ignored and rows that don't match a known booking are skipped. Returns
+        owns parsing. Supports CSV and XLSX. The file is retained and held for
+        admin review; nothing is written to bookings here, so `updated` and
+        `unchanged` are always 0 and `changes` is empty. Returns
         {updated, unchanged, changes}.
 
         `reference` identifies the uploading hotel the same way
@@ -1961,13 +1958,10 @@ class HotelLookup:
         `uploaded_by` is the authenticated portal username of the uploader; it's
         recorded for the exports page "Uploaded By" column (display/audit only).
 
-        Files in a recognized room-list format (an ImportMappingTemplate, the
-        uploading hotel's default, or the built-in layout) additionally get
-        the same review preparation as admin uploads: rows are frozen onto
-        the retained file, confirmation/cancellation numbers are auto-applied
-        for unambiguous matches, and the upload appears as pending review on
-        the exports page. A `review` key with {total, template_name, counts}
-        is added to the response when that happens.
+        Files in a recognized format (an ImportMappingTemplate, the uploading
+        hotel's default, or a built-in layout) have their rows frozen onto the
+        retained file, and a `review` key with {total, template_name, counts}
+        is added to the response.
 
         The raw file is retained for later debugging; uber-vault rejects any
         file containing a card number before calling this, so the file is
@@ -2042,6 +2036,78 @@ class ScheduleLookup:
                 }
                 for event in sorted(session.query(Event).all(), key=lambda e: [e.start_time, e.location_name])
             ]
+
+    def guidebook_events(self):
+        """
+        Returns every event with its Guidebook sync snapshot, plus all locations, for the Guidebook sync.
+        """
+        with Session() as session:
+            events = []
+            for event in session.query(Event).all():
+                synced = 'guidebook' in event.last_synced
+                events.append({
+                    'id': event.id,
+                    'current': event.guidebook_data,
+                    'approved': (event.last_synced.get('data') or {}).get('guidebook'),
+                    'synced_at': event.last_synced_dt('guidebook').isoformat() if synced else None,
+                    'start_utc': event.start_time.astimezone(pytz.UTC).isoformat(),
+                    'end_utc': event.end_time.astimezone(pytz.UTC).isoformat(),
+                    'location_id': event.event_location_id,
+                })
+            locations = [{
+                'id': location.id,
+                'name': location.name,
+                'room': location.room,
+                'schedule_name': location.schedule_name,
+            } for location in session.query(EventLocation).all()]
+            return {'events': events, 'locations': locations}
+
+    @api_auth('api_update')
+    def mark_guidebook_synced(self, id, expected):
+        """
+        Records `expected` as the synced Guidebook data for an event, only if the event still matches it.
+        """
+        with Session() as session:
+            # The row stays locked until commit so a concurrent edit cannot be overwritten by this snapshot.
+            event = session.query(Event).filter(Event.id == id).with_for_update(of=Event).first()
+            if not event:
+                return {'success': False, 'reason': 'not_found'}
+
+            # An edit between the sync's read and this write must stay on the Updates page.
+            if event.guidebook_data != expected:
+                return {'success': False, 'reason': 'changed'}
+
+            # Reassigning the top-level key first is what flags the MutableDict column as dirty.
+            event.update_last_synced('guidebook', str(datetime.now(pytz.UTC)))
+            if not event.last_synced.get('data'):
+                event.last_synced['data'] = {}
+            event.last_synced['data']['guidebook'] = expected
+            event.skip_last_updated = True
+            session.add(event)
+            session.commit()
+            return {'success': True}
+
+    def guidebook_list_items(self):
+        """
+        Returns every record that belongs on a Guidebook custom list, with its sync snapshot and image metadata.
+        """
+        with Session() as session:
+            return {'items': GuidebookUtils.guidebook_list_items(session)}
+
+    def guidebook_list_image(self, file_id):
+        """
+        Returns the base64 bytes of a current Guidebook list image, or not_found.
+        """
+        with Session() as session:
+            return GuidebookUtils.guidebook_list_image(session, file_id)
+
+    @api_auth('api_update')
+    def mark_guidebook_list_item_synced(self, category, id, expected):
+        """
+        Records `expected` as the synced data for a list record; refuses with changed, not_found, or image_pending.
+        """
+        with Session() as session:
+            return GuidebookUtils.mark_guidebook_list_item_synced(session, category, id, expected)
 
 
 @all_api_auth('api_read')
