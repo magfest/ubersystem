@@ -487,6 +487,9 @@ class ArtShowPiece(MagModel, table=True):
         back_populates="art_show_purchases",
         sa_relationship_kwargs={'lazy': 'joined', 'secondary': 'art_show_receipt'})
 
+    def __repr__(self):
+        return f"<ArtShowPiece piece_id='{self.artist_and_piece_id}'>"
+
     @presave_adjustment
     def create_piece_id(self):
         if not self.piece_id and self.app:
@@ -544,7 +547,6 @@ class ArtShowPiece(MagModel, table=True):
             return self.app.locations
         
         return self.app.get_printable_locations(self.gallery)
-
     
     def print_bidsheet(self, pdf, sheet_num, normal_font_name, bold_font_name, set_fitted_font_size):
         xplus = yplus = 0
@@ -771,6 +773,9 @@ class ArtShowBidder(MagModel, table=True):
         back_populates="winning_bidder")
 
     email_model_name: ClassVar = 'bidder'
+
+    def __repr__(self):
+        return f"<ArtShowBidder bidder_num='{self.bidder_num}'>"
 
     @presave_adjustment
     def zfill_bidder_num(self):
