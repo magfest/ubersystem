@@ -541,22 +541,20 @@ class IndieGame(MagModel, ReviewMixin, table=True):
     def accepted_image_download_filenames(self, count=2):
         nonchars = re.compile(r'[\W]+')
         accepted_images = self.accepted_image_downloads(count)
-        screenshots = []
-        for i, screenshot in enumerate(accepted_images):
-            if os.path.exists(screenshot.filepath):
+        images = []
+        for image in accepted_images:
+            if os.path.exists(image.filepath):
                 name = '_'.join([s for s in self.title.lower().split() if s])
                 name = nonchars.sub('', name)
-                if screenshot.flags.get('guidebook_header', False):
-                    filename = f'{name}_header.{screenshot.extension.lower()}'
-                elif screenshot.flags.get('guidebook_thumbnail', False):
-                    filename = f'{name}_icon.{screenshot.extension.lower()}'
+                if image.flags.get('guidebook_header', False):
+                    filename = f'{name}_header.{image.extension.lower()}'
+                elif image.flags.get('guidebook_thumbnail', False):
+                    filename = f'{name}_icon.{image.extension.lower()}'
                 else:
                     filename = '{}_{}.{}'.format(
-                        name, len(screenshots) + 1, screenshot.extension.lower())
-                screenshots.append(filename)
-                if len(screenshots) >= (count + 2):
-                    break
-        return screenshots + ([''] * ((count + 2) - len(screenshots)))
+                        name, len(images) + 1, image.extension.lower())
+                images.append(filename)
+        return images + ([''] * ((count + 2) - len(images)))
 
     @property
     def missing_steps(self):
