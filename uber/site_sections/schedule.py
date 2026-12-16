@@ -1,5 +1,4 @@
 import json
-import ics
 from collections import defaultdict
 from datetime import datetime, time, timedelta
 from time import mktime
