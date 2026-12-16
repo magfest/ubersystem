@@ -162,8 +162,7 @@ class Root:
             images = game.accepted_image_downloads()
             for filename, screenshot in zip(filenames, images):
                 if filename:
-                    filepath = os.path.join(c.MIVS_GAME_IMAGE_DIR, screenshot.id)
-                    zip_file.write(filepath, os.path.join('mivs_accepted_game_images', filename))
+                    zip_file.write(screenshot.filepath, os.path.join('mivs_accepted_game_images', filename))
 
     @csv_file
     def presenters(self, out, session):
