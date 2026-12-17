@@ -36,9 +36,13 @@ Please select a department above to view its current shifts.
     </div>
 {% endmacro %}
 
+{% if c.REG_USES_BARCODES and c.NUMBERED_BADGES %}
+  {% include 'barcode_client.html' %}
+{% endif %}
+
 <script type="text/javascript">
     $(function() {
-        {% if c.REG_USES_BARCODES %}
+        {% if c.REG_USES_BARCODES and c.NUMBERED_BADGES %}
         $('body').barcodeField({
           targetField: '#badge_num',
           blurOnKeys: ['~', '\\'],
