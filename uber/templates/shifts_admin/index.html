@@ -113,6 +113,7 @@
 {% block content %}
 
 {% include "shifts_admin/main_menu.html" %}
+<div class="card card-body">
 {% if department_id == '' %}
 Please select a department above to view its shifts.
 {% else %}
@@ -192,6 +193,7 @@ Please select a department above to view its shifts.
 
 
 {% endif %}
+</div>
 {% endblock %}
 {% block page_scripts %}
 {% if department_id != '' %}

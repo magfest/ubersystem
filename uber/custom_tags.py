@@ -10,6 +10,7 @@ import bleach
 import html
 import inspect
 import json
+import logging
 import math
 import os
 import re
@@ -21,6 +22,7 @@ from pytz import UTC
 import cherrypy
 import jinja2
 import phonenumbers
+from dateutil import parser as dateparser
 from dateutil.relativedelta import relativedelta
 from markupsafe import Markup, escape
 from phonenumbers import PhoneNumberFormat
@@ -30,6 +32,9 @@ from uber.config import c
 from uber.decorators import render
 from uber.jinja import JinjaEnv
 from uber.utils import ensure_csrf_token_exists, hour_day_format, localized_now, normalize_newlines, listify, readable_join
+
+log = logging.getLogger(__name__)
+
 
 # This used to be available as markupsafe.text_type, but that was removed in version 1.1.0
 text_type = str
@@ -62,6 +67,11 @@ def is_class(value):
 
 
 readable_join = JinjaEnv.jinja_filter(readable_join)
+
+
+@JinjaEnv.jinja_filter(name='iso_to_dt')
+def iso_to_dt(iso_str):
+    return dateparser.parse(iso_str)
 
 
 @JinjaEnv.jinja_filter(name='datetime')
@@ -400,7 +410,7 @@ def form_link(model, new_window=False, prepend=''):
     page = 'form'
 
     if c.HAS_REGISTRATION_ACCESS:
-        attendee_section = '../registration/'
+        attendee_section = 'registration'
     else:
         attendee_section = ''
         page = '#attendee_form' if isinstance(model, Attendee) else page
@@ -410,18 +420,24 @@ def form_link(model, new_window=False, prepend=''):
 
     site_sections = {
         Attendee: attendee_section,
-        AttendeeAccount: '../reg_admin/',
-        Attraction: '../attractions_admin/',
-        Department: '../dept_admin/',
-        Group: '../group_admin/',
-        Job: '../jobs/',
-        PanelApplication: '../panels_admin/',
-        LotteryApplication: '../hotel_lottery_admin/'}
+        AttendeeAccount: 'reg_admin',
+        Attraction: 'attractions_admin',
+        Department: 'dept_admin',
+        Group: 'group_admin',
+        Job: 'jobs',
+        PanelApplication: 'panels_admin',
+        LotteryApplication: 'hotel_lottery_admin'}
 
     cls = model.__class__
     site_section = site_sections.get(cls, form_link_site_sections.get(cls))
     name = getattr(model, 'name', getattr(model, 'full_name', getattr(model, 'email', getattr(model, 'confirmation_num', model))))
+
+    if site_section and not getattr(c, f'HAS_{site_section.upper()}_ACCESS'):
+        return name
+
     extra_html = ' target="_blank"' if new_window and page != '#attendee_form' else ''
+    if site_section:
+        site_section = f'../{site_section}/'
 
     if site_section or cls == Attendee and page == '#attendee_form':
         return safe_string('<a href="{}{}?id={}"{}>{}</a>'.format(

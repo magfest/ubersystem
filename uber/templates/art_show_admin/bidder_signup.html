@@ -112,7 +112,7 @@
       {% if c.NUMBERED_BADGES %}<td>{{ attendee.badge_num }}</td>{% endif %}
       <td{% if attendee.art_show_application %} data-order="{{ attendee.art_show_application.display_name }}" data-search="{{ attendee.art_show_application.display_name }}"{% endif %}>
         {% if attendee.art_show_application %}
-        <a href="form?id={{ app.id }}">{{ attendee.art_show_application.display_name }}</a>
+        <a href="form?id={{ attendee.art_show_application.id }}">{{ attendee.art_show_application.display_name }}</a>
         {% else %}
         N/A
         {% endif %}
@@ -183,7 +183,7 @@
       {% if c.NUMBERED_BADGES %}<td>{{ attendee.badge_num }}</td>{% endif %}
       <td>
         {% if attendee.art_show_application %}
-        <a href="form?id={{ app.id }}">{{ attendee.art_show_application.display_name }}</a>
+        <a href="form?id={{ attendee.art_show_application.id }}">{{ attendee.art_show_application.display_name }}</a>
         {% else %}
         N/A
         {% endif %}
@@ -264,11 +264,10 @@
                 hideMessageBox();
                 if (json.success) {
                   $("#message-alert").addClass("alert-success").show().children('span').html(json.success);
-                  $("#bidder-modal-" + attendee_id + " .btn-close").trigger('click');
                   if (json.signed_up_str) {
+                    $("#bidder-modal-" + attendee_id + " .btn-close").trigger('click');
                     $('#bidder-signup-btn-' + attendee_id).hide();
                     $('#edit-btn-' + attendee_id).show();
-                    console.log(json.signed_up_str)
                     $('#bidder-signup-text-' + attendee_id).html('<em>' + json.signed_up_str + '</em>')
                     form.find('.save-bidder-signup').hide();
                   }

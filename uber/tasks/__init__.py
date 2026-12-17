@@ -1,8 +1,8 @@
 from celery import Celery
-from celery.signals import after_setup_logger, beat_init, worker_process_init
+from celery.signals import after_setup_logger, beat_init, worker_init, worker_process_init
 
 from uber.config import _config as config_dict
-from uber.models import Session
+from uber.models import Session, initialize_db
 
 
 __all__ = ['celery']
@@ -52,6 +52,9 @@ def run_startup_tasks(*args, **kwargs):
     for fn, a, kw in celery.conf.beat_startup_tasks:
         fn.delay(*a, **kw)
 
+@worker_init.connect
+def bind_model_getters(*args, **kwargs):
+    initialize_db()
 
 from uber.tasks import attractions  # noqa: F401, E402
 from uber.tasks import email  # noqa: F401, E402

@@ -2810,7 +2810,10 @@ class Root:
             else:
                 page = (return_to + '?') if '?' not in return_to else (return_to + '&')
             if attendee.is_valid:
-                if not receipt:
+                if receipt:
+                    # auto_update_receipt may have added items since the receipt was loaded
+                    session.refresh(receipt)
+                else:
                     receipt = session.get_receipt_by_model(attendee, create_if_none="DEFAULT")
                 if not receipt.current_amount_owed or receipt.pending_total or not c.ONLINE_PAYMENT_AVAILABLE:
                     raise HTTPRedirect(page + 'message=' + message)

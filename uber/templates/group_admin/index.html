@@ -7,8 +7,10 @@
     <div class="d-flex justify-content-between">
       <div class="d-flex gap-2 align-items-center mb-3">
         <h2>{{ group_type_labels[group_type] or 'All' }} Groups</h2>
+        {% if c.CURRENT_ADMIN.can_create_badges %}
         <a class="btn btn-primary" href="form">Add a Group</a>
         {% if group_type == 'dealer' %}<a class="btn btn-success" href="form?id=None&new_dealer=true">Add {{ c.DEALER_INDEFINITE_TERM|title }}</a>{% endif %}
+        {% endif %}
       </div>
       <div class="d-flex gap-2">
           <span>Group Type:</span>

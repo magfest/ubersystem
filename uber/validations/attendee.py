@@ -1,6 +1,7 @@
 import logging
 from functools import wraps
 from datetime import date, datetime, timedelta
+from dateutil import parser as dateparser
 
 from markupsafe import Markup
 from dateutil.relativedelta import relativedelta
@@ -155,7 +156,7 @@ def birthdate_format(form, field):
 
     if isinstance(field.data, str):
         try:
-            value = datetime.strptime(field.data, '%m/%d/%Y').date()
+            value = dateparser.parse(field.data).date()
         except ValueError:
             raise StopValidation('Please use the format MM/DD/YYYY for your date of birth.')
     else:

@@ -243,7 +243,7 @@ if c.ATTENDEE_ACCOUNTS_ENABLED:
 
 if c.AUTHORIZENET_LOGIN_ID:
     AutomatedEmailFixture(
-        None, f'Your {c.EVENT_NAME_AND_YEAR} receipt ' + '[#{receiptinfo.reference_id}]',
+        None, f'Your {c.EVENT_NAME_AND_YEAR} receipt',
         'reg_workflow/receipt.html', None,
         'receipt_info',
         sender=c.ADMIN_EMAIL,
@@ -664,6 +664,13 @@ if c.ART_SHOW_ENABLED:
         'art_show_agent_reminder',
         when=[after(c.EVENT_TIMEZONE.localize(datetime(int(c.EVENT_YEAR), 11, 1)))])
 
+    ArtShowAppEmailFixture(
+        f'{c.EVENT_NAME} Art Show Payment Options',
+        'art_show/international_payout.html',
+        "lambda a: a.status == c.APPROVED and a.is_international",
+        'art_show_international_payout',
+    )
+
     if c.ART_SHOW_REG_START < (c.EPOCH - timedelta(days=7)):
         ArtShowAppEmailFixture(
             f'{c.EVENT_NAME} Art Show MAIL IN Instructions',
@@ -821,7 +828,7 @@ if c.DEALER_REG_START:
     MarketplaceEmailFixture(
         f'Your {c.EVENT_NAME} {c.DEALER_APP_TERM.capitalize()} has been declined',
         'dealers/declined.txt',
-        "lambda g: g.status == c.DECLINED",
+        "lambda g: g.status == c.DECLINED and g.badges_purchased > 0",
         'dealer_reg_declined',
         shared_ident='dealer_reg_declined',
         ignore_gets_emails=True)

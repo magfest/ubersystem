@@ -76,7 +76,7 @@ def create_badge_nums():
 @celery.task
 def update_receipt(attendee_id, params, session=None):
     session = session or Session()
-    attendee = session.attendee(attendee_id)
+    attendee = session.get(Attendee, attendee_id)
     receipt = session.get_receipt_by_model(attendee)
     if receipt:
         ReceiptManager.auto_update_receipt(session, attendee, receipt, params)
@@ -553,7 +553,8 @@ def send_receipt_email(receipt_id):
 
         to = getattr(email_to, 'email', getattr(email_to, 'email_address', ''))
 
-        EmailService.queue_email(session, 'receipt_info', to=to, data={'receiptinfo': receipt})
+        EmailService.queue_email(session, 'receipt_info', to=to, subject=f'Your {c.EVENT_NAME_AND_YEAR} receipt [#{receipt.reference_id}]',
+                                 data={'receiptinfo': receipt.to_dict(ReceiptInfo.to_dict_default_attrs + ['receipt_txns'])})
 
 
 @celery.task
@@ -589,7 +590,7 @@ def close_out_terminals(workstation_and_terminal_ids, who):
 @celery.task
 def process_terminal_sale(workstation_num, terminal_id, model_id=None, pickup_group_id=None, **kwargs):
     from uber.payments import SpinTerminalRequest
-    from uber.models import TxnRequestTracking, AdminAccount
+    from uber.models import TxnRequestTracking, AdminAccount, ArtShowApplication, Group
 
     message = ''
     c.REDIS_STORE.hset(c.REDIS_PREFIX + 'spin_terminal_txns:' + terminal_id, 'last_request_timestamp',
@@ -607,7 +608,7 @@ def process_terminal_sale(workstation_num, terminal_id, model_id=None, pickup_gr
 
         if pickup_group_id:
             try:
-                pickup_group = session.badge_pickup_group(pickup_group_id)
+                pickup_group = session.get(BadgePickupGroup, pickup_group_id)
             except NoResultFound:
                 txn_tracker.internal_error = f"Badge pickup group {pickup_group_id} not found!"
                 session.commit()
@@ -645,7 +646,7 @@ def process_terminal_sale(workstation_num, terminal_id, model_id=None, pickup_gr
             # Pickup groups get a custom payment description defined here, so get rid of whatever was passed in
             kwargs.pop("description", None)
 
-            payment_request = SpinTerminalRequest(terminal_id=terminal_id,
+            payment_request = SpinTerminalRequest(session, terminal_id=terminal_id,
                                                   receipt_email=account_email,
                                                   description="At-door registration for "
                                                   f"{readable_join(attendee_names_list)}",
@@ -670,18 +671,11 @@ def process_terminal_sale(workstation_num, terminal_id, model_id=None, pickup_gr
                     return
                 session.add_all(receipt_manager.items_to_add)
         elif model_id:
-            try:
-                model = session.attendee(model_id)
-            except NoResultFound:
-                try:
-                    model = session.group(model_id)
-                except NoResultFound:
-                    try:
-                        model = session.art_show_application(model_id)
-                    except NoResultFound:
-                        txn_tracker.internal_error = f"Could not find model {model_id}!"
-                        session.commit()
-                        return
+            model = session.get(Attendee, model_id) or session.get(Group, model_id) or session.get(ArtShowApplication, model_id)
+            if not model:
+                txn_tracker.internal_error = f"Could not find model {model_id}!"
+                session.commit()
+                return
             receipt = session.get_receipt_by_model(model, create_if_none="DEFAULT")
             payment_request = SpinTerminalRequest(session, terminal_id=terminal_id,
                                                   receipt=receipt,
@@ -693,6 +687,10 @@ def process_terminal_sale(workstation_num, terminal_id, model_id=None, pickup_gr
                 session.commit()
                 return
         c.REDIS_STORE.hset(c.REDIS_PREFIX + 'spin_terminal_txns:' + terminal_id, 'intent_id', payment_request.intent.id)
+
+        # Saved before the sale goes out so a lost response can be reconciled by check_terminal_payment
+        session.add_all(payment_request.get_receipt_items_to_add())
+        session.commit()
 
         response = payment_request.send_sale_txn()
 
@@ -747,6 +745,7 @@ def check_authnet_held_txns():
     heldTransactionListRequest.merchantAuthentication = merchantAuth
     heldTransactionListRequest.status = 'pendingApproval'
     heldTransactionListController = apicontrollers.getUnsettledTransactionListController(heldTransactionListRequest)
+    heldTransactionListController.setenvironment(c.AUTHORIZENET_ENDPOINT)
     heldTransactionListController.execute()
     heldTransactionListResponse = heldTransactionListController.getresponse()
 
@@ -780,16 +779,19 @@ def check_authnet_held_txns():
                 log.error(f"Tried to check status of transaction {charge_id} but got the error: {error}")
             else:
                 if txn_status.response.transactionStatus in ["declined", "expired", "failedReview", "voided"]:
-                    subject = f"AuthNet Held Transaction Declined: {charge_id}"
+                    subject = f"AuthNet Held Transaction(s) Declined: {charge_id}"
                     EmailService.queue_email(session, 'authnet_held_txn_admin', to=c.REGDESK_EMAIL,
                                              subject=subject, data={'txns': txns, 'status': str(txn_status.response.transactionStatus)})
                     
-                    for txn in txns:
+                for txn in txns:
+                    if txn_status.response.transactionStatus in ["declined", "expired", "failedReview", "voided"]:
                         txn.cancelled = datetime.now()
                         session.add(txn)
-                elif txn_status.response.transactionStatus in ["settledSuccessfully", "capturedPendingSettlement"]:
-                    txn.on_hold = False
-                    session.add(txn)
+                    elif txn_status.response.transactionStatus in ["settledSuccessfully", "capturedPendingSettlement"]:
+                        txn.on_hold = False
+                        session.add(txn)
+                    else:
+                        log.error(f"Unexpected transaction status when checking txn {charge_id}: {txn_status.response.transactionStatus}")
 
 
 @celery.schedule(timedelta(days=1))
@@ -800,7 +802,8 @@ def create_badge_pickup_groups():
             for account in session.query(AttendeeAccount).filter(~AttendeeAccount.id.in_(skip_account_ids)):
                 pickup_group = BadgePickupGroup(account_id=account.id)
                 pickup_group.build_from_account(account)
-                session.add(pickup_group)
+                if pickup_group.attendees:
+                    session.add(pickup_group)
             session.commit()
 
 

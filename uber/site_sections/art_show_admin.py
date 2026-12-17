@@ -83,7 +83,7 @@ class Root:
                         session.add(attendee)
                         app.attendee = attendee
                 for form in forms.values():
-                    form.populate_obj(app)
+                    form.populate_obj(app, is_admin=True)
 
                 session.add(app)
                 if params.get('save_return_to_search', False):
@@ -160,7 +160,12 @@ class Root:
             'depts_by_sender': EmailService.emails_from_depts(session),
         }
 
-    def ops(self, session, message=''):
+    def attendee_ops(self, session, message=''):
+        return {
+            'message': message,
+        }
+
+    def artist_ops(self, session, message=''):
         return {
             'message': message,
         }
@@ -206,14 +211,14 @@ class Root:
                 found_piece.winning_bidder_id = None
                 if found_piece.valid_quick_sale:
                     found_piece.status = c.QUICK_SALE
-                    message = f"ERROR: Piece {found_piece.artist_and_piece_id} set to {found_piece.status_label} for {format_currency(found_piece.quick_sale_price)}."
+                    message = f"Piece {found_piece.artist_and_piece_id} set to {found_piece.status_label} for {format_currency(found_piece.quick_sale_price)}."
                 else:
                     found_piece.status = c.RETURN
                 session.add(found_piece)
                 session.commit()
             elif action == 'get_info':
                 message = f"Piece {found_piece.artist_and_piece_id} information retrieved."
-                found_piece.history = session.query(Tracking).filter_by(fk_id=found_piece.id)
+                found_piece.history = session.query(Tracking).filter_by(fk_id=found_piece.id).order_by(Tracking.when.desc())
             elif action == 'set_winner':
                 if not bidder_num:
                     message = "ERROR: Please enter the winning bidder number."
@@ -262,7 +267,7 @@ class Root:
 
                 if found_bidder and not message:
                     receipt = session.query(ArtShowReceipt).filter(
-                        ArtShowReceipt.attendee_id == found_bidder.attendee.id).first()
+                        ArtShowReceipt.attendee_id == found_bidder.attendee.id, ArtShowReceipt.closed == None).first()
                     if not receipt:
                         receipt = ArtShowReceipt(attendee=found_bidder.attendee)
                         session.add(receipt)
@@ -299,15 +304,16 @@ class Root:
     def artist_check_in_out(self, session, checkout=False, hanging=False, mailin=False,
                             message='', page=1, search_text='', order='first_name'):
         filters = [ArtShowApplication.status == c.APPROVED]
-        if checkout:
-            filters.append(ArtShowApplication.checked_in != None)  # noqa: E711
-        else:
-            filters.append(ArtShowApplication.checked_out == None)  # noqa: E711
 
         if hanging:
             filters.append(ArtShowApplication.art_show_pieces.any(ArtShowPiece.status == c.HANGING))
-        if mailin:
+        elif mailin:
             filters.append(ArtShowApplication.delivery_method == c.BY_MAIL)
+        else:
+            if checkout:
+                filters.append(ArtShowApplication.checked_in != None)  # noqa: E711
+            else:
+                filters.append(ArtShowApplication.checked_out == None)  # noqa: E711
 
         search_text = search_text.strip()
         search_filters = []
@@ -447,7 +453,7 @@ class Root:
         forms = load_forms(params, app, form_list, field_prefix=app.id)
 
         for form in forms.values():
-            form.populate_obj(app)
+            form.populate_obj(app, is_admin=True)
 
         if params.get('check_in', ''):
             app.checked_in = localized_now()
@@ -475,7 +481,7 @@ class Root:
         if 'check_in' in params:
             attendee_forms = load_forms(params, attendee, ['AdminArtistAttendeeInfo'], field_prefix=app.id)
             for form in attendee_forms.values():
-                form.populate_obj(attendee)
+                form.populate_obj(attendee, is_admin=True)
 
             if c.COLLECT_FULL_ADDRESS and attendee.country == 'United States':
                 attendee.international = False
@@ -486,13 +492,13 @@ class Root:
         for piece in app.art_show_pieces:
             piece_forms = load_forms(params, piece, ['PieceCheckInOut'], field_prefix=piece.id)
             for form in piece_forms.values():
-                form.populate_obj(piece)
+                form.populate_obj(piece, is_admin=True)
 
             if params.get('hanging', None) and piece.status == c.EXPECTED:
                 piece.status = c.HANGING
             elif params.get('check_in', None) and piece.status in [c.EXPECTED, c.HANGING]:
                 piece.status = c.HUNG
-            elif params.get('check_out', None) and piece.status == c.HUNG:
+            elif params.get('check_out', None) and piece.status in [c.HUNG, c.QUICK_SALE]:
                 # Account for the surprisingly-common situation where an
                 # artist checks out WHILE their pieces are actively being paid for
                 if piece.orig_value_of('status') == c.PAID:
@@ -613,8 +619,8 @@ class Root:
                 extra_info += " - Checked In"
             elif any([piece for piece in artist.art_show_pieces if piece.status == c.HANGING]):
                 extra_info += " - Hanging"
-            if artist.get_printable_locations(gallery):
-                extra_info += f" - {artist.get_printable_locations(gallery)}"
+            if artist.get_printable_locations(gallery, surface_type):
+                extra_info += f" - {artist.get_printable_locations(gallery, surface_type)}"
 
             json = {'id': artist.id, 'name': display_name, 'needed': panels, 'extra_info': extra_info}
             if assignments:
@@ -806,9 +812,9 @@ class Root:
             pieces = app.art_show_pieces
 
         pdf = fpdf.FPDF(unit='pt', format='letter')
-        pdf.add_font('3of9', '', get_static_file_path('free3of9.ttf'), uni=True)
-        pdf.add_font('NotoSans', '', get_static_file_path('NotoSans-Regular.ttf'), uni=True)
-        pdf.add_font('NotoSans Bold', '', get_static_file_path('NotoSans-Bold.ttf'), uni=True)
+        pdf.add_font('3of9', '', get_static_file_path('free3of9.ttf'))
+        pdf.add_font('NotoSans', '', get_static_file_path('NotoSans-Regular.ttf'))
+        pdf.add_font('NotoSans Bold', '', get_static_file_path('NotoSans-Bold.ttf'))
         normal_font_name = 'NotoSans'
         bold_font_name = 'NotoSans Bold'
 
@@ -973,9 +979,9 @@ class Root:
         attendee_forms = load_forms(params, attendee, ['BidderAttendeeInfo'], field_prefix=attendee.id)
 
         for form in forms.values():
-            form.populate_obj(bidder)
+            form.populate_obj(bidder, is_admin=True)
         for attendee_form in attendee_forms.values():
-            attendee_form.populate_obj(attendee)
+            attendee_form.populate_obj(attendee, is_admin=True)
 
         if params.get('complete', None):
             bidder.signed_up = localized_now()
@@ -1060,15 +1066,15 @@ class Root:
 
     def pieces_bought(self, session, id, search_text='', message='', **params):
         try:
-            receipt = session.query(ArtShowReceipt).filter(or_(ArtShowReceipt.id == id,
-                                                               ArtShowReceipt.attendee_id == id)).one()
-        except NoResultFound:
-            attendee = session.get(Attendee, id, options=[selectinload(Attendee.art_show_purchases)])
-            receipt = ArtShowReceipt(attendee=attendee)
-            session.add(receipt)
-            session.commit()
-        else:
-            attendee = session.get(Attendee, receipt.attendee_id, options=[selectinload(Attendee.art_show_purchases)])
+            receipt = session.art_show_receipt(id)
+        except Exception:
+            attendee = session.attendee(id)
+            if not attendee.art_show_receipt:
+                receipt = ArtShowReceipt(attendee=attendee)
+                session.add(receipt)
+                session.commit()
+            else:
+                receipt = attendee.art_show_receipt
 
         must_choose = False
         unclaimed_pieces = []
@@ -1111,7 +1117,7 @@ class Root:
                     elif msg_piece.status == c.RETURN:
                         message = "That piece ({}) is marked {}.".format(msg_piece.artist_and_piece_id,
                                                                          msg_piece.status_label)
-                    elif msg_piece in attendee.art_show_purchases:
+                    elif msg_piece in receipt.attendee.art_show_purchases:
                         message = "That piece ({}) was already sold to this buyer."\
                             .format(msg_piece.artist_and_piece_id)
                     else:

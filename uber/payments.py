@@ -608,6 +608,7 @@ class AuthNetRequestMixin:
 
     def send_authorizenet_txn(self, session, txn_type=c.AUTHCAPTURE, **params):
         # TODO: We should probably split this out quite a bit, it's a mess
+        from uber.utils import get_origin_ip
 
         payment_profile = None
         order = None
@@ -665,7 +666,7 @@ class AuthNetRequestMixin:
             transaction.order = order
 
         transaction.transactionType = c.AUTHNET_TXN_TYPES[txn_type]
-        transaction.customerIP = cherrypy.request.headers.get('X-Forwarded-For', cherrypy.request.remote.ip)
+        transaction.customerIP = get_origin_ip()
 
         if self.amount:
             transaction.amount = self.dollar_amount
@@ -1409,7 +1410,7 @@ class ReceiptManager:
         if amount <= 0:
             return "There was an issue recording your payment."
 
-        self.items_to_add.add(ReceiptTransaction(receipt_id=self.receipt.id,
+        self.items_to_add.add(ReceiptTransaction(receipt=self.receipt,
                                                  intent_id=intent.id if intent else '',
                                                  method=method,
                                                  department=department or self.receipt.default_department,
@@ -1958,6 +1959,7 @@ class ReceiptManager:
 
             session.commit()
 
+            session.refresh(txn_receipt)
             model = session.get_model_by_receipt(txn_receipt)
             if isinstance(model, Attendee) and model.is_paid:
                 if model.badge_status == c.PENDING_STATUS:
@@ -1983,7 +1985,7 @@ class ReceiptManager:
             badge_pickup_group = getattr(model, 'badge_pickup_group', None)
             if badge_pickup_group:
                 badge_pickup_group.finalize_cart(session)
-                if c.ATTENDEE_ACCOUNTS_ENABLED or getattr(model, 'group', None):
+                if not c.AT_THE_CON and (c.ATTENDEE_ACCOUNTS_ENABLED or getattr(model, 'group', None)):
                     model.badge_pickup_group_id = None
                     session.add(model)
                 session.commit()
@@ -1993,6 +1995,7 @@ class ReceiptManager:
                     session.delete(badge_pickup_group)
                     session.commit()
 
+            # TODO: These notifications are reporting the total, not what was just paid
             if model and isinstance(model, Group) and model.is_dealer and not txn.receipt.open_purchase_items:
                 EmailService.queue_email(session, 'dealer_payment_admin', to=c.MARKETPLACE_NOTIFICATIONS_EMAIL,
                                          data={'group': model, 'amount_paid_repr': model.amount_paid_repr})

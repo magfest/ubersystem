@@ -14,7 +14,7 @@ from uber.email import EmailService
 from uber.errors import HTTPRedirect
 from uber.files import FileService
 from uber.forms import load_forms
-from uber.models import AdminAccount, Attendee, Email, DeptMembership, Group, GuestGroup, PageViewTracking, Tracking
+from uber.models import AdminAccount, Attendee, Email, DeptMembership, Group, GuestGroup, PageViewTracking, Tracking, WorkstationAssignment
 from uber.utils import check, validate_model, add_opt, SignNowRequest
 from uber.payments import ReceiptManager
 
@@ -142,12 +142,13 @@ class Root:
 
     def new_group_from_attendee(self, session, id):
         attendee = session.attendee(id)
-        if attendee.group:
+        if attendee.group or not c.CURRENT_ADMIN['can_create_badges']:
             if c.HAS_REGISTRATION_ACCESS:
                 link = '../registration/form?id={}&'.format(attendee.id)
             else:
                 link = '../accounts/homepage?'
-            raise HTTPRedirect('{}message={}', link, "That attendee is already in a group!")
+            message = "That attendee is already in a group!" if attendee.group else "You do not have permission to create badges."
+            raise HTTPRedirect('{}message={}', link, message)
         group = Group(name="{}'s Group".format(attendee.full_name))
         attendee.group = group
         group.leader = attendee
@@ -167,6 +168,9 @@ class Root:
             if cherrypy.request.method == 'POST':
                 ReceiptManager.auto_update_receipt(session, group, session.get_receipt_by_model(group), params.copy())
         else:
+            if not c.CURRENT_ADMIN['can_create_badges']:
+                group_type = 'dealer' if new_dealer else 'all'
+                raise HTTPRedirect('index?group_type={}&message={}', group_type, "You do not have permission to create badges.")
             group = Group(is_dealer=True, tables=1) if new_dealer else Group()
 
         if group.is_dealer:
@@ -176,6 +180,10 @@ class Root:
 
         if group.is_new:
             form_list.append('LeaderInfo')
+
+        reg_station_id = cherrypy.session.get('reg_station', '')
+        workstation_assignment = session.query(WorkstationAssignment
+                                                ).filter_by(reg_station_id=reg_station_id or -1).first()
 
         forms = load_forms(params, group, form_list)
         for form in forms.values():
@@ -221,7 +229,7 @@ class Root:
             if group.is_new and group.guest_group_type:
                 group.auto_recalc = False
 
-            if group.is_new or group.badges != group_info_form.badges.data:
+            if group.is_new or group.badges != group_info_form.badges.data and c.CURRENT_ADMIN['can_create_badges']:
                 if c.ADMIN_BADGES_NEED_APPROVAL and not session.current_admin_account().full_registration_admin:
                     new_badge_status = c.PENDING_STATUS
                 else:
@@ -302,6 +310,7 @@ class Root:
             'signnow_signed': signnow_signed,
             'new_dealer': new_dealer,
             'payment_enabled': True if reg_station_id else False,
+            'workstation_assignment': workstation_assignment,
         }
 
     @ajax

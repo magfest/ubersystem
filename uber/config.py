@@ -463,8 +463,31 @@ class Config(_Overridable):
                 Attendee.has_badge == True).count()  # noqa: E712
         return count
 
+    @request_cached_property
+    @dynamic
+    def current_admin_access(self):
+        # Avoids excessive round-trips to the DB by caching what site sections and pages the logged-in admin can access
+        site_section_access = {
+            'full': [],
+            'read_write': [],
+            'write': [],
+        }
+        from uber.models import Session
+        with Session() as session:
+            id = cherrypy.session.get('account_id', getattr(cherrypy.request, 'admin_account', None))
+            if not id:
+                return site_section_access
+            account = session.admin_account(id)
+            site_section_access['full'] = account.full_access_set
+            site_section_access['read_write'] = account.read_or_write_access_set
+            site_section_access['write'] = account.write_access_set
+        return site_section_access
+
     def has_section_or_page_access(self, page_path='', include_read_only=False, full=False):
-        access = uber.models.AdminAccount.get_access_set(include_read_only=include_read_only, full=full)
+        access = self.current_admin_access['write']
+        if full or include_read_only:
+            access = self.current_admin_access['full'] if full else self.current_admin_access['read_write']
+
         page_path = page_path or self.PAGE_PATH
 
         section = page_path.replace(page_path.split('/')[-1], '').strip('/')
@@ -622,7 +645,7 @@ class Config(_Overridable):
         from uber.models import Session, Group
         with Session() as session:
             return session.query(Group).filter(
-                Group.tables > 0,
+                Group.is_dealer == True,
                 Group.cost > 0,
                 Group.status == self.UNAPPROVED).count()
 
@@ -1193,6 +1216,10 @@ class Config(_Overridable):
         return [opt for opt in self.AGE_GROUP_OPTS if opt[0] != self.AGE_UNKNOWN]
 
     @property
+    def CHILD_BADGE_TYPE_ENABLED(self):
+        return c.CHILD_BADGE in c.BADGES
+
+    @property
     def NOW_OR_AT_CON(self):
         return c.EPOCH.date() if date.today() <= c.EPOCH.date() else uber.utils.localized_now().date()
 
@@ -1284,6 +1311,8 @@ class Config(_Overridable):
                         selectinload(Attendee.assigned_depts)).one()
                 admin_attendee_dict = admin_attendee.to_dict(attrs)
                 admin_attendee_dict['full_registration_admin'] = admin_attendee.admin_account.full_registration_admin
+                admin_attendee_dict['can_create_badges'] = admin_attendee.admin_account.can_create_badges
+                admin_attendee_dict['can_delete_badges'] = admin_attendee.admin_account.can_delete_badges
                 return admin_attendee_dict
         except Exception:
             return {}
@@ -1495,17 +1524,7 @@ class Config(_Overridable):
     @request_cached_property
     @dynamic
     def ADMIN_ACCESS_SET(self):
-        return uber.models.AdminAccount.get_access_set(include_read_only=True)
-
-    @request_cached_property
-    @dynamic
-    def ADMIN_WRITE_ACCESS_SET(self):
-        return uber.models.AdminAccount.get_access_set()
-    
-    @request_cached_property
-    @dynamic
-    def ADMIN_FULL_ACCESS_SET(self):
-        return uber.models.AdminAccount.get_access_set(full=True)
+        return self.current_admin_access['read_write']
 
     @request_cached_property
     @dynamic
@@ -1863,10 +1882,10 @@ class Config(_Overridable):
                 return self.has_section_or_page_access(include_read_only=True)
 
             if access_name.startswith('full_'):
-                return access_name[5:] in self.ADMIN_FULL_ACCESS_SET
+                return access_name[5:] in self.current_admin_access['full']
             if access_name.endswith('_read'):
-                return access_name[:-5] in self.ADMIN_ACCESS_SET
-            return access_name in self.ADMIN_WRITE_ACCESS_SET
+                return access_name[:-5] in self.current_admin_access['read_write']
+            return access_name in self.current_admin_access['write']
         elif name.endswith('_COUNT'):
             item_check = name.rsplit('_', 1)[0]
             badge_type = getattr(self, item_check, None)
@@ -1901,22 +1920,26 @@ class AWSSecretFetcher:
     """
 
     def __init__(self):
+        self.client = None
         self.start_session()
 
     def start_session(self):
         import boto3
 
-        aws_session = boto3.session.Session(
-            aws_access_key_id=c.AWS_ACCESS_KEY,
-            aws_secret_access_key=c.AWS_SECRET_KEY
-        )
+        try:
+            aws_session = boto3.session.Session(
+                aws_access_key_id=c.AWS_ACCESS_KEY,
+                aws_secret_access_key=c.AWS_SECRET_KEY
+            )
+        except Exception as e:
+            log.error(f"Could not fetch AWS secrets: {e}")
+        else:
+            self.client = aws_session.client(
+                service_name=c.AWS_SECRET_SERVICE_NAME,
+                region_name=c.AWS_REGION
+            )
 
-        self.client = aws_session.client(
-            service_name=c.AWS_SECRET_SERVICE_NAME,
-            region_name=c.AWS_REGION
-        )
-
-        self.session_expiration = datetime.now() + timedelta(hours=6)
+            self.session_expiration = datetime.now() + timedelta(hours=6)
 
     def get_secret(self, secret_name):
         import json
@@ -1950,6 +1973,9 @@ class AWSSecretFetcher:
                 # We can't find the resource that you asked for.
                 log.error("Retrieving secret error: Resource not found ({}).".format(str(e)))
                 return
+            log.error(f"Unknown client error: {e}")
+        except Exception as e:
+            log.error(f"Error fetching secret: {e}")
         else:
             # Decrypts secret using the associated KMS key.
             if 'SecretString' in get_secret_value_response:
@@ -1965,7 +1991,7 @@ class AWSSecretFetcher:
         self.get_signnow_secret()
 
     def get_signnow_secret(self):
-        if not c.AWS_SIGNNOW_SECRET_NAME:
+        if not c.AWS_SIGNNOW_SECRET_NAME or not self.client:
             return
 
         signnow_secret = self.get_secret(c.AWS_SIGNNOW_SECRET_NAME)
@@ -2238,8 +2264,6 @@ c.DOOR_PAYMENT_METHOD_OPTS = [opt for opt in c.DOOR_PAYMENT_METHOD_OPTS if opt[1
 c.DOOR_PAYMENT_METHODS = {key: val for key, val in c.DOOR_PAYMENT_METHODS.items() if val}
 
 c.TERMINAL_ID_TABLE = {k.lower().replace('-', ''): v for k, v in _config['secret']['terminal_ids'].items()}
-
-c.SHIFTLESS_DEPTS = {getattr(c, dept.upper()) for dept in c.SHIFTLESS_DEPTS}
 c.DEPT_MEMBERSHIP_SYNC = dict(_config['dept_membership_sync'])
 c.PREASSIGNED_BADGE_TYPES = [getattr(c, badge_type.upper()) for badge_type in c.PREASSIGNED_BADGE_TYPES]
 c.DEFAULT_COMPED_BADGE_TYPES = [getattr(c, badge_type.upper()) for badge_type in c.DEFAULT_COMPED_BADGE_TYPES]
@@ -2335,6 +2359,7 @@ c.JOB_PAGE_OPTS = (
     ('index', 'Calendar View'),
     ('signups', 'Signups View'),
     ('staffers', 'Staffer Summary'),
+    ('current', 'Shift Check-In'),
 )
 c.WEIGHT_OPTS = (
     ('0.5', 'x0.5'),

@@ -56,7 +56,7 @@
     <td>{{ piece.artist_and_piece_id }}</td>
     <td>{{ piece.name|wordwrap(25, wrapstring="<br />"|safe) }}</td>
     <td>{{ piece.status_label }}</td>
-    <td>{{ piece.gallery_label }}</td>
+    <td>{{ piece.locations }} ({{ piece.gallery_label }})</td>
   </tr>
   {% endif %}
   {% endfor %}

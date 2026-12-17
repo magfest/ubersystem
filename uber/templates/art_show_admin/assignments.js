@@ -511,12 +511,12 @@ class showMap {
             let plb = this.panels[p_id].labels.hasOwnProperty(plm["b"][c]) ? this.panels[p_id].labels[plm["b"][c]] : "";
             
             if(pla!=="") {
-                delete this.face_id[pla];
-                delete this.face_names[p_id+"|"+plm["a"][c]];
+                delete this.face_ids[p_id+"|"+plm["a"][c]];
+                delete this.face_names[pla];
             }
             if(plb!=="") {
-                delete this.face_id[plb];
-                delete this.face_names[p_id+"|"+plm["b"][c]];
+                delete this.face_ids[p_id+"|"+plm["b"][c]];
+                delete this.face_names[plb];
             }
             delete this.panels[p_id];
         }
@@ -838,18 +838,20 @@ class panelLogic {
             let pnl = pm[k];
             let use_obj = pnl.use_obj;
             let potential_labels = labels[pnl.t][pnl.u];
-            for(let l of potential_labels) {
-                let rmid = ""+rm[l];
-                let color = "var(--inner-border-color)";
-                if(pnl.labels.hasOwnProperty(l)) {
-                    if(pnl.labels[l]!=="") {
-                        color = "var(--section-border)";
+            if (typeof(potential_labels) !== 'undefined') {
+                for(let l of potential_labels) {
+                    let rmid = ""+rm[l];
+                    let color = "var(--inner-border-color)";
+                    if(pnl.labels.hasOwnProperty(l)) {
+                        if(pnl.labels[l]!=="") {
+                            color = "var(--section-border)";
+                        }
                     }
+                    if(id===k+"|"+l) {
+                        color = "var(--selected-artist)";
+                    }
+                    $(use_obj).css(rmid,color);
                 }
-                if(id===k+"|"+l) {
-                    color = "var(--selected-artist)";
-                }
-                $(use_obj).css(rmid,color);
             }
         }
     }

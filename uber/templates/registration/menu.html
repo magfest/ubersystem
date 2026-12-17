@@ -9,7 +9,11 @@
             </div>
         </form>
     </div>
-    <div class="col flex-grow-1"><a class="btn btn-primary" href="form?id=None">Add an attendee</a></div>
+    <div class="col flex-grow-1">
+        {% if c.CURRENT_ADMIN.can_create_badges %}
+        <a class="btn btn-primary" href="form?id=None">Add an attendee</a>
+        {% endif %}
+    </div>
     </div>
     <br/>
 

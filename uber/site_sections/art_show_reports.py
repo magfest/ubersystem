@@ -3,7 +3,7 @@ from uber.decorators import all_renderable, csv_file, log_pageview
 
 from collections import defaultdict
 from sqlalchemy import func, or_, and_
-from sqlalchemy.orm import joinedload, lazyload
+from sqlalchemy.orm import joinedload, lazyload, selectinload
 
 from uber.custom_tags import format_currency
 from uber.models import ArtShowApplication, ArtShowBidder, ArtShowPiece, ArtShowReceipt, Attendee, ModelReceipt
@@ -44,6 +44,18 @@ class Root:
             'receipts': receipts,
             'start': start,
             'end': end,
+        }
+
+    def unpicked_up_receipts(self, session, message=''):
+        open_receipts = session.query(ArtShowReceipt).filter(
+            ArtShowReceipt.closed == None, ArtShowReceipt.pieces.any()).options(
+            selectinload(ArtShowReceipt.pieces), selectinload(ArtShowReceipt.art_show_payments),
+            joinedload(ArtShowReceipt.attendee).joinedload(Attendee.art_show_bidder)
+        )
+
+        return {
+            'message': message,
+            'receipts': open_receipts,
         }
 
     def artist_invoices(self, session, message=''):
@@ -163,6 +175,15 @@ class Root:
             'qs_total': qs_total,
             'yes_methods': yes_methods if 'yes_methods' in params else None,
             'no_methods': no_methods if 'no_methods' in params else None,
+        }
+
+    def artist_assigned_locations(self, session, message=''):
+        approved_artists = session.query(ArtShowApplication).filter(ArtShowApplication.status == c.APPROVED).options(
+            selectinload(ArtShowApplication.assignments))
+
+        return {
+            'message': message,
+            'apps': approved_artists,
         }
 
     def summary(self, session, message=''):
@@ -295,7 +316,7 @@ class Root:
     def banner_csv(self, out, session):
         out.writerow(['Banner Name', 'Locations'])
         for app in session.query(ArtShowApplication).filter(ArtShowApplication.status != c.DECLINED):
-            out.writerow([app.display_name, app.locations])
+            out.writerow([app.display_name, app.get_printable_locations()])
 
     @csv_file
     def approved_international_artists(self, out, session):
@@ -443,7 +464,7 @@ class Root:
         for piece in session.query(ArtShowPiece).join(ArtShowBidder).filter(ArtShowPiece.status == c.SOLD
                                                                             ).order_by(ArtShowBidder.bidder_num):
             current_row = [piece.app.artist_id + "-" + str(piece.piece_id),
-                           piece.app.locations,
+                           piece.locations,
                            piece.app.artist_name or piece.app.attendee.full_name,
                            piece.gallery_label,
                            format_currency(piece.winning_bid),
@@ -463,6 +484,7 @@ class Root:
                       "Bidder Number",
                       "Full Name",
                       "Badge Name",
+                      "Badge #",
                       "Email Address",
                       "Address 1",
                       "Address 2",
@@ -485,6 +507,7 @@ class Root:
                           bidder.bidder_num,
                           bidder.attendee.full_name,
                           bidder.attendee.badge_printed_name,
+                          bidder.attendee.badge_num,
                           bidder.attendee.email,
                           address_model.address1,
                           address_model.address2,

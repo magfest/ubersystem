@@ -26,13 +26,13 @@ from uber.decorators import ajax, ajax_gettable, any_admin_access, all_renderabl
     requires_account, site_mappable, public
 from uber.errors import HTTPRedirect
 from uber.forms import load_forms
-from uber.models import (Attendee, AttendeeAccount, AdminAccount, BadgeInfo, Email, EscalationTicket, Group, Job, PageViewTracking,
-                         TxnRequestTracking, PasswordReset,
-                         PrintJob, PromoCode, PromoCodeGroup, ReportTracking, Sale, Session, Shift, Tracking, ReceiptTransaction,
-                         WorkstationAssignment)
+from uber.models import (AccessTracking, Attendee, AttendeeAccount, AdminAccount, BadgeInfo, Email, EscalationTicket, Group, Job,
+                         PageViewTracking, TxnRequestTracking, PasswordReset, PrintJob, PromoCode, PromoCodeGroup, ReportTracking,
+                         Sale, Session, Shift, Tracking, ReceiptTransaction, WorkstationAssignment)
+from uber.site_sections.badge_printing import pre_print_check
 from uber.site_sections.preregistration import check_if_can_reg
 from uber.utils import add_opt, check, check_pii_consent, get_page, hour_day_format, \
-    localized_now, Order, validate_model, normalize_email_legacy
+    localized_now, Order, validate_model, normalize_email_legacy, SignNowRequest
 from uber.payments import TransactionRequest, ReceiptManager, SpinTerminalRequest
 
 log = logging.getLogger(__name__)
@@ -46,6 +46,35 @@ def check_atd(func):
         else:
             raise HTTPRedirect('index')
     return checking_at_the_door
+
+
+def check_volunteering_doc(session, attendee):
+    volunteer_signnow_last_emailed = None
+    volunteer_signnow_signed = False
+    volunteer_signnow_link = None
+    if c.SIGNNOW_VOLUNTEER_TEMPLATE_ID and attendee.needs_volunteer_doc:
+        signnow_request = SignNowRequest(session=session, model=attendee)
+
+        if not signnow_request.error_message and signnow_request.document:
+            session.add(signnow_request.document)
+
+            volunteer_signnow_signed = signnow_request.document.signed
+            if not volunteer_signnow_signed:
+                volunteer_signnow_signed = signnow_request.get_doc_signed_timestamp()
+                if volunteer_signnow_signed:
+                    volunteer_signnow_signed = datetime.fromtimestamp(int(signnow_signed))
+                    signnow_request.document.signed = signnow_signed
+                    volunteer_signnow_link = ''
+                    signnow_request.document.link = volunteer_signnow_link
+
+            volunteer_signnow_last_emailed = signnow_request.document.last_emailed
+            volunteer_signnow_link = signnow_request.document.link
+            if not volunteer_signnow_link:
+                volunteer_signnow_link = signnow_request.create_signing_link()
+                if not signnow_request.error_message:
+                    signnow_request.document.link = volunteer_signnow_link
+            session.commit()
+    return volunteer_signnow_last_emailed, volunteer_signnow_signed, volunteer_signnow_link
 
 
 def load_attendee(session, params):
@@ -99,6 +128,12 @@ def save_attendee(session, attendee, params):
 
     if c.BADGE_PROMO_CODES_ENABLED and 'promo_code_code' in params:
         message = session.add_promo_code_to_attendee(attendee, params.get('promo_code_code'))
+
+    if c.SIGNNOW_VOLUNTEER_TEMPLATE_ID and attendee.needs_volunteer_doc:
+        signnow_request = SignNowRequest(session=session, model=attendee,
+                                         ident="volunteer_onboarding", create_if_none=True)
+        if not signnow_request.error_message and signnow_request.document and signnow_request.document.is_new:
+            session.add(signnow_request.document)
 
     return message
 
@@ -246,13 +281,13 @@ class Root:
 
         if attendee.group and attendee.paid == c.PAID_BY_GROUP and attendee.group.amount_unpaid:
             return {
-                "error": {'': ['This attendee\'s group has an outstanding balance of ${}.'.format(
+                "error": {'': ['This attendee\'s group has an outstanding balance of {}.'.format(
                     format_currency(attendee.group.amount_unpaid))]}
                     }
 
         if attendee.amount_unpaid_if_valid:
             return {
-                "error": {'': ['This attendee has an outstanding balance of ${}.'.format(
+                "error": {'': ['This attendee has an outstanding balance of {}.'.format(
                     format_currency(attendee.amount_unpaid_if_valid))]}
                     }
 
@@ -268,6 +303,9 @@ class Root:
         if new badge and placeholder checked: second checkbox to make account + send claim email
         """
         attendee = load_attendee(session, params)
+
+        if attendee.is_new and not c.CURRENT_ADMIN['can_create_badges']:
+            raise HTTPRedirect('../accounts/homepage?message={}', "You do not have permission to create badges.")
 
         reg_station_id = cherrypy.session.get('reg_station', '')
         workstation_assignment = session.query(WorkstationAssignment
@@ -323,6 +361,9 @@ class Root:
                             message,
                             '{} {}'.format(attendee.first_name, attendee.last_name
                                            ) if c.AT_THE_CON or c.BADGE_PICKUP_ENABLED else '')
+
+        volunteer_signnow_last_emailed, volunteer_signnow_signed, volunteer_signnow_link = check_volunteering_doc(session, attendee)
+
         receipt = session.get_receipt_by_model(attendee)
         session.commit()
         forms = load_forms(params, attendee, ['PersonalInfo', 'AdminBadgeExtras', 'AdminConsents', 'AdminStaffingInfo',
@@ -346,6 +387,9 @@ class Root:
             'reg_station_id': reg_station_id,
             'workstation_assignment': workstation_assignment,
             'receipt': receipt,
+            'volunteer_signnow_last_emailed': volunteer_signnow_last_emailed,
+            'volunteer_signnow_signed': volunteer_signnow_signed,
+            'volunteer_signnow_link': volunteer_signnow_link,
         }  # noqa: E711
 
     @ajax
@@ -728,6 +772,10 @@ class Root:
                 session.add(replacement_attendee)
                 session.delete_from_group(attendee, attendee.group)
                 message = 'Attendee deleted, but this badge is still available to be assigned to someone else in the same group.'
+        elif not c.CURRENT_ADMIN['can_delete_badges']:
+            message = 'You do not have permission to delete badges.'
+            if return_msg:
+                return False, message
         else:
             session.delete(attendee)
             message = 'Attendee deleted'
@@ -748,7 +796,6 @@ class Root:
     @check_for_encrypted_badge_num
     @ajax
     def print_badge(self, session, message='', printer_id='', **params):
-        from uber.site_sections.badge_printing import pre_print_check
         id = params.get('id', None)
 
         if id in [None, '', 'None']:
@@ -773,7 +820,8 @@ class Root:
                     'message': "Your workstation has no printers assigned, "
                     "so we can't tell how to handle this minor's badge."}
 
-        print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
+        params.pop('checking_in', None)
+        print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, checking_in=True, **params)
 
         if not print_id:
             return {'success': False, 'message': message}
@@ -790,13 +838,12 @@ class Root:
             else:
                 return {'success': True, 'minor_check': True}
         else:
-            session.add_to_print_queue(attendee, printer_id, cherrypy.session.get('reg_station'))
+            session.add_to_print_queue(attendee, printer_id, cherrypy.session.get('reg_station'), checking_in=True)
             session.commit()
             return {'success': True, 'message': message + f" {attendee.full_name} successfully checked in."}
 
     @ajax
     def print_and_check_in_badges(self, session, message='', printer_id='', minor_printer_id='', **params):
-        from uber.site_sections.badge_printing import pre_print_check
         id = params.get('id', None)
 
         pickup_group = session.badge_pickup_group(id)
@@ -819,8 +866,10 @@ class Root:
         cherrypy.session['cart_success_list'] = []
         cherrypy.session['cart_printer_error_list'] = []
 
+        params.pop('checking_in', None)
         for attendee in pickup_group.check_inable_attendees:
-            print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, **params)
+            print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, checking_in=True,
+                                                **params)
 
             if not print_id:
                 printer_messages.append(f"There was a problem with printing {attendee.full_name}'s badge: {message}")
@@ -830,11 +879,10 @@ class Root:
             if print_id and attendee.age_now_or_at_con < 18 and (not minor_printer_id or printer_id == minor_printer_id):
                 minor_check_badges = True
             elif print_id:
+                attendee.check_in()
                 attendee_names_list.append(attendee.full_name)
                 session.add_to_print_queue(attendee, printer_id,
                                            cherrypy.session.get('reg_station'))
-
-                attendee.check_in()
                 checked_in[attendee.id] = {
                     'badge':      attendee.badge,
                     'paid':       attendee.paid_label,
@@ -891,13 +939,12 @@ class Root:
         checked_in = {}
 
         for attendee in attendees:
-            _, errors = session.add_to_print_queue(attendee, printer_id,
-                                                   cherrypy.session.get('reg_station'))
-            if errors and not pickup_group_id:
-                return {'success': False, 'message': "<br>".join(errors)}
-            elif errors:
+            print_id, message = pre_print_check(session, attendee, printer_id, dry_run=True, checking_in=True)
+            if not print_id and not pickup_group_id:
+                return {'success': False, 'message': message}
+            elif not print_id:
                 printer_messages.append(f"There was a problem with printing {attendee.full_name}'s "
-                                        f"badge: {' '.join(errors)}")
+                                        f"badge: {message}")
             else:
                 attendee.check_in()
                 checked_in[attendee.id] = {
@@ -906,6 +953,8 @@ class Root:
                     'age_group':  attendee.age_group_conf['desc'],
                     'checked_in': attendee.checked_in and hour_day_format(attendee.checked_in),
                 }
+                session.add_to_print_queue(attendee, printer_id,
+                                           cherrypy.session.get('reg_station'))
                 session.commit()
                 attendee_names_list.append(attendee.full_name)
 
@@ -1454,10 +1503,14 @@ class Root:
 
     def feed(self, session, tracking_type='action', message='', page='1', what='', action='', **params):
         filters = []
+        or_filters = []
+
         if tracking_type == 'report':
             model = ReportTracking
         elif tracking_type == 'pageview':
             model = PageViewTracking
+        elif tracking_type == 'access':
+            model = AccessTracking
         elif tracking_type == 'action':
             model = Tracking
 
@@ -1468,16 +1521,20 @@ class Root:
             feed = feed.filter_by(who=who)
         if what:
             like = '%' + what + '%'  # SQLAlchemy 2.0 introduces icontains
-            or_filters = [model.page.ilike(like)]
-            if tracking_type != 'report':
+            if tracking_type != 'access':
+                or_filters = [model.page.ilike(like)]
+            if tracking_type not in ['access', 'report']:
                 or_filters.append(model.which.ilike(like))
             if tracking_type == 'action':
                 or_filters.append(model.data.ilike(like))
-            feed = feed.filter(or_(*or_filters))
+
+            if or_filters:
+                feed = feed.filter(or_(*or_filters))
         if action:
             feed = feed.filter_by(action=action)
 
-        nonadmin_who_opts = [who for [who] in session.query(model.who).filter(model.who.contains('@')).distinct()] + ['non-admin']
+        nonadmin_who_opts = ['non-admin'] + [who for [who] in session.query(model.who).filter(model.who.contains('@')
+                                                                                              ).distinct().order_by(model.who)]
 
         return {
             'message': message,
@@ -1490,7 +1547,8 @@ class Root:
             'feed': get_page(page, feed),
             'action_opts': c.TRACKING_OPTS,
             'nonadmin_who_opts': nonadmin_who_opts,
-            'admin_who_opts': [who for [who] in session.query(model.who).filter(~model.who.in_(nonadmin_who_opts)).distinct()],
+            'admin_who_opts': [who for [who] in session.query(model.who).filter(~model.who.in_(nonadmin_who_opts)
+                                                                                ).distinct().order_by(model.who)],
         }
 
     @csrf_protected
@@ -1594,6 +1652,9 @@ class Root:
     def attendee_form(self, session, message='', tab_view=None, **params):
         attendee = load_attendee(session, params)
 
+        if attendee.is_new and not c.CURRENT_ADMIN['can_create_badges']:
+            return "<div id='attendeeData' style='padding: 10px;'> You do not have permission to create badges.</div>"
+
         forms = load_forms(params, attendee, ['PersonalInfo', 'AdminBadgeExtras', 'AdminConsents', 'AdminStaffingInfo',
                                               'AdminBadgeFlags', 'BadgeAdminNotes', 'OtherInfo'])
 
@@ -1683,8 +1744,10 @@ class Root:
     @attendee_view
     def update_attendee(self, session, message='', success=False, **params):
         attendee = load_attendee(session, params)
+        if attendee.is_new and not c.CURRENT_ADMIN['can_create_badges']:
+            message = "You do not have permission to create badges."
 
-        if cherrypy.request.method == 'POST':
+        if cherrypy.request.method == 'POST' and not message:
             message = save_attendee(session, attendee, params)
 
         if not message:

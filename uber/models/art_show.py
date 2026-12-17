@@ -275,6 +275,13 @@ class ArtShowApplication(MagModel, table=True):
     @property
     def email(self):
         return self.attendee.email if self.attendee else ''
+
+    @property
+    def is_international(self):
+        if self.attendee:
+            country = self.country or self.attendee.country
+            if country and country not in ['US', 'USA', 'United States']:
+                return True
     
     @property
     def badge_status(self):
@@ -287,7 +294,7 @@ class ArtShowApplication(MagModel, table=True):
             return
 
         value = int(value)
-        if value not in c.BADGE_STATUS_OPTS:
+        if value not in c.BADGE_STATUS:
             log.error(f"Tried to set invalid badge status on art show app {self.id}'s attendee: {value}")
             return
         if self.attendee:
@@ -337,13 +344,18 @@ class ArtShowApplication(MagModel, table=True):
             locations_list.extend([(id, f"{letter}{number}") for id, number in ids_numbers])
         return locations_list
 
-    def get_printable_locations(self, gallery=None):
+    def get_printable_locations(self, gallery=None, surface_type=None):
         if not c.USE_ASSIGNMENT_MAP:
             return self.locations
         if not gallery:
             assignments = self.assignments
         else:
-            assignments = self.general_assignments if gallery == c.GENERAL else self.mature_assignments
+            if surface_type == c.PANEL:
+                assignments = self.general_panel_assignments if gallery == c.GENERAL else self.mature_panel_assignments
+            elif surface_type == c.TABLE:
+                assignments = self.general_table_assignments if gallery == c.GENERAL else self.mature_table_assignments
+            else:
+                assignments = self.general_assignments if gallery == c.GENERAL else self.mature_assignments
 
         printable_locations = []
         locations_by_letter = defaultdict(list)
@@ -475,6 +487,9 @@ class ArtShowPiece(MagModel, table=True):
         back_populates="art_show_purchases",
         sa_relationship_kwargs={'lazy': 'joined', 'secondary': 'art_show_receipt'})
 
+    def __repr__(self):
+        return f"<ArtShowPiece piece_id='{self.artist_and_piece_id}'>"
+
     @presave_adjustment
     def create_piece_id(self):
         if not self.piece_id and self.app:
@@ -532,7 +547,6 @@ class ArtShowPiece(MagModel, table=True):
             return self.app.locations
         
         return self.app.get_printable_locations(self.gallery)
-
     
     def print_bidsheet(self, pdf, sheet_num, normal_font_name, bold_font_name, set_fitted_font_size):
         xplus = yplus = 0
@@ -546,44 +560,48 @@ class ArtShowPiece(MagModel, table=True):
         pdf.image(get_static_file_path('bidsheet.png'), x=0 + xplus, y=0 + yplus, w=306)
         pdf.set_font(normal_font_name, size=10)
         pdf.set_xy(81 + xplus, 27 + yplus)
-        pdf.cell(80, 16, txt=self.app.locations, ln=1, align="C")
+        pdf.cell(80, 16, text=self.locations, align="C")
         pdf.set_font("3of9", size=22)
         pdf.set_xy(163 + xplus, 15 + yplus)
-        pdf.cell(132, 22, txt=self.barcode_data, ln=1, align="C")
+        pdf.cell(132, 22, text=self.barcode_data, align="C")
         pdf.set_font(bold_font_name, size=8,)
         pdf.set_xy(163 + xplus, 32 + yplus)
-        pdf.cell(132, 12, txt=self.artist_and_piece_id, ln=1, align="C")
+        pdf.cell(132, 12, text=self.artist_and_piece_id, align="C")
 
         # Artist, Title, Media
         pdf.set_font(normal_font_name, size=12)
         set_fitted_font_size(self.app_display_name)
         pdf.set_xy(81 + xplus, 54 + yplus)
         pdf.cell(160, 24,
-                    txt=(self.app_display_name),
-                    ln=1, align="C")
+                    text=(self.app_display_name),
+                    align="C")
         pdf.set_xy(81 + xplus, 80 + yplus)
         set_fitted_font_size(self.name)
-        pdf.cell(160, 24, txt=self.name, ln=1, align="C")
+        pdf.cell(160, 24, text=self.name, align="C")
         pdf.set_font(normal_font_name, size=12)
         pdf.set_xy(81 + xplus, 105 + yplus)
         pdf.cell(
             160, 24,
-            txt=self.media +
+            text=self.media +
                 (' ({} of {})'.format(self.print_run_num, self.print_run_total) if self.type == c.PRINT else ''),
-            ln=1, align="C"
+            align="C"
         )
 
         # Type, Minimum Bid, QuickSale Price
         pdf.set_font(normal_font_name, size=10)
         pdf.set_xy(242 + xplus, 54 + yplus)
-        pdf.cell(53, 24, txt=self.type_label, ln=1, align="C")
+        pdf.cell(53, 24, text=self.type_label, align="C")
         pdf.set_font(normal_font_name, size=8)
         pdf.set_xy(242 + xplus, 90 + yplus)
         # Note: we want the prices on the PDF to always have a trailing .00
-        pdf.cell(53, 14, txt=('${:,.2f}'.format(self.opening_bid)) if self.valid_for_sale else 'NFS', ln=1)
+        pdf.cell(53, 14, text=('${:,.2f}'.format(self.opening_bid)) if self.valid_for_sale else 'NFS')
         pdf.set_xy(242 + xplus, 116 + yplus)
         pdf.cell(
-            53, 14, txt=('${:,.2f}'.format(self.quick_sale_price)) if self.valid_quick_sale else 'NFS', ln=1)
+            53, 14, text=('${:,.2f}'.format(self.quick_sale_price)) if self.valid_quick_sale else 'NFS')
+
+        # Event Year
+        pdf.set_font(normal_font_name, size=6)
+        pdf.text(212 + xplus, 347 + yplus, c.EVENT_YEAR)
 
 
 class ArtShowPanel(MagModel, table=True):
@@ -755,6 +773,9 @@ class ArtShowBidder(MagModel, table=True):
         back_populates="winning_bidder")
 
     email_model_name: ClassVar = 'bidder'
+
+    def __repr__(self):
+        return f"<ArtShowBidder bidder_num='{self.bidder_num}'>"
 
     @presave_adjustment
     def zfill_bidder_num(self):

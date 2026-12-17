@@ -22,7 +22,7 @@
                     </td>
                     <td style="border-right: solid 1px #c6c6c6; padding: 10px;">
                         <strong>Date Paid</strong>
-                        <br/>{{ receiptinfo.charged|datetime_local("%m/%d/%Y %I:%M %p") }}
+                        <br/>{{ receiptinfo.charged|iso_to_dt|datetime_local("%m/%d/%Y %I:%M %p") }}
                     </td>
                     <td style="padding: 10px;">
                         <strong>Payment Method</strong>

@@ -494,6 +494,13 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
 
     badge_printed_name: str = ''
 
+    needs_volunteer_doc: bool = False
+    volunteer_onboarding_doc: 'SignedDocument' = Relationship(sa_relationship=relationship(
+            'SignedDocument',
+            primaryjoin='and_(SignedDocument.fk_id == foreign(Attendee.id),'
+            'SignedDocument.model == "Attendee", SignedDocument.ident == "volunteer_onboarding")',
+            overlaps="active_receipt"))
+
     active_receipt: 'ModelReceipt' = Relationship(sa_relationship=relationship(
         'ModelReceipt',
         primaryjoin='and_(remote(ModelReceipt.owner_id) == foreign(Attendee.id),'
@@ -633,6 +640,8 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     
     marketplace_application: 'ArtistMarketplaceApplication' = Relationship(
         back_populates="attendee", sa_relationship_kwargs={'cascade': 'all,delete-orphan', 'passive_deletes': True})
+    artist_alley_info: 'ArtistAlleyInfo' = Relationship(
+            back_populates="attendee", sa_relationship_kwargs={'cascade': 'all,delete-orphan', 'passive_deletes': True})
     
     escalation_tickets: list['EscalationTicket'] = Relationship(
         back_populates="attendees", sa_relationship_kwargs={'lazy': 'select', 'secondary': "attendee_escalation_ticket"})
@@ -820,7 +829,7 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         from uber.email import EmailService
 
         if self.group and self.paid == c.PAID_BY_GROUP and self.has_or_will_have_badge:
-            if not self.group.is_valid:
+            if not self.group.is_valid and (c.DEALER_BADGE_PRICE != c.INITIAL_ATTENDEE or not self.first_name):
                 self.badge_status = c.INVALID_GROUP_STATUS
             elif self.group.is_dealer and self.group.status not in c.DEALER_ACCEPTED_STATUSES:
                 self.badge_status = c.UNAPPROVED_DEALER_STATUS
@@ -895,7 +904,7 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         if self.badge_type == c.PSEUDO_DEALER_BADGE:
             self.ribbon = add_opt(self.ribbon_ints, c.DEALER_RIBBON)
         
-        if self.badge_type == c.PSEUDO_UNDER_13_BADGE:
+        if c.CHILD_BADGE_TYPE_ENABLED and self.badge_type == c.PSEUDO_UNDER_13_BADGE:
             self.badge_type = c.CHILD_BADGE
             self.ribbon = add_opt(self.ribbon_ints, c.UNDER_13)
 
@@ -1041,6 +1050,11 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
     
     def check_in(self):
         self.checked_in = datetime.now(UTC)
+        pickup_group = self.badge_pickup_group
+        if pickup_group:
+            pickup_group.attendees.remove(self)
+            if not pickup_group.attendees:
+                self.session.delete(pickup_group)
 
         if not self.active_badge:
             new_badge = self.session.get_next_badge_num(self.badge_type_real)
@@ -1069,7 +1083,7 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
 
     @presave_adjustment
     def child_badge(self):
-        if self.age_now_or_at_con is not None and self.age_now_or_at_con < 18 \
+        if c.CHILD_BADGE_TYPE_ENABLED and self.age_now_or_at_con is not None and self.age_now_or_at_con < 18 \
                 and self.badge_type == c.ATTENDEE_BADGE:
             self.badge_type = c.CHILD_BADGE
             self.session.update_badge(self)
@@ -1613,7 +1627,7 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
             return "This badge has already been picked up."
         if self.badge_type in [c.STAFF_BADGE, c.CONTRACTOR_BADGE]:
             return f"Please contact {email_only(c.STAFF_EMAIL)} to cancel or defer your badge."
-        if self.badge_type in c.BADGE_TYPE_PRICES and c.AFTER_EPOCH:
+        if self.badge_type in c.BADGE_TYPE_PRICES and (c.AFTER_PREREG_TAKEDOWN or c.AFTER_EPOCH):
             return f"Please contact {email_only(c.REGDESK_EMAIL)} to cancel your badge."
 
         reason = ""
@@ -2263,6 +2277,63 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         return [ticket for ticket in self.escalation_tickets if ticket.resolved == None]
 
     @property
+    def signnow_config(self):
+        return {
+            'template_id': c.SIGNNOW_VOLUNTEER_TEMPLATE_ID,
+            'folder_id': c.SIGNNOW_VOLUNTEER_FOLDER_ID,
+            'doc_title': f"MFF {c.EVENT_YEAR} Volunteer Agreement - {self.full_name}",
+            'redirect_link': f'/preregistration/confirm?id={self.id}'
+        }
+
+    @property
+    def signnow_email_invite(self):
+        from uber.custom_tags import email_only
+
+        return {
+            "to": [
+                {"email": self.email, "printed_name": f"{self.first_name} {self.last_name}",
+                 "role": "Gopher", "order": 1}
+            ],
+            "from": email_only(c.VOLUNTEER_EMAIL),
+            "cc": [],
+            "subject": f"ACTION REQUIRED: {c.EVENT_NAME} Volunteer Agreement",
+            "message": (f"Please click the button below to review and sign the {c.EVENT_NAME} volunteer agreement. "
+                        "You MUST sign this in order to work as a volunteer."),
+            "redirect_uri": (c.REDIRECT_URL_BASE or c.URL_BASE) + self.signnow_config['redirect_link']
+        }
+
+    @property
+    def signnow_texts_list(self):
+        """
+        Returns a list of JSON representing uneditable texts fields to use for this group's document in SignNow.
+        """
+        page_number = 4
+        textFont = 'Arial'
+        textLineHeight = 12
+        textSize = 10
+
+        texts_config = [(self.badge_num, 122, 570), (self.id, 200, 748)]
+
+        texts = []
+
+        for field, x, y in texts_config:
+            texts.append({
+                "page_number": page_number,
+                "data":        field,
+                "x":           x,
+                "y":           y,
+                "font":        textFont,
+                "line_height": textLineHeight,
+                "size":        6 if field == self.id else textSize,
+            })
+
+        return texts
+
+    @property
+    def signnow_document_signed(self):
+        return bool(self.volunteer_onboarding_doc and self.volunteer_onboarding_doc.signed)
+
+    @property
     def multiply_assigned(self):
         return len(self.dept_memberships) > 1
 
@@ -2527,9 +2598,6 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
             return False
         return any(m.department_id == department_id for m in self.dept_memberships)
 
-    def trusted_in(self, department_id):
-        return self.has_role_in(department_id)
-
     def can_admin_dept_for(self, department):
         return (self.admin_account and self.admin_account.full_dept_admin) \
             or self.has_inherent_role_in(department)
@@ -2595,6 +2663,15 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         if not department_id:
             return False
         return any(m.department_id == department_id for m in self.dept_memberships_with_role)
+
+    def roles_in(self, department_id):
+        if not department_id:
+            return []
+
+        for membership in self.dept_memberships_with_role:
+            if membership.department_id == department_id:
+                return membership.dept_roles
+        return []
 
     def has_required_roles(self, job):
         if not job.required_roles:
@@ -3289,7 +3366,7 @@ class BadgePickupGroup(MagModel, table=True):
 
     def build_from_account(self, account):
         for attendee in account.attendees:
-            if attendee.has_badge:
+            if attendee.has_badge and not attendee.checked_in:
                 self.attendees.append(attendee)
 
     def finalize_cart(self, session):
@@ -3304,7 +3381,8 @@ class BadgePickupGroup(MagModel, table=True):
             attendee.badge_status = c.COMPLETED_STATUS
             if attendee.paid == c.PENDING:
                 attendee.paid = c.NEED_NOT_PAY
-            attendee.badge_pickup_group_id = None
+            if not c.AT_THE_CON:
+                attendee.badge_pickup_group_id = None
             session.add(attendee)
     
     @property

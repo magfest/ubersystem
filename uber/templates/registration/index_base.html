@@ -121,7 +121,9 @@
     </div>
 
     <div class="col flex-grow-1">
+        {% if c.CURRENT_ADMIN.can_create_badges %}
         <a class="btn btn-primary" href="form?id=None">Add an attendee</a>
+        {% endif %}
 
         {% if c.HAS_REG_ADMIN_ACCESS and search_results and attendees %}
         <a class="btn btn-success" href="#" onClick="exportSearch()">Export Current Search</a>
@@ -288,7 +290,7 @@
                 {% if c.ATTENDEE_ACCOUNTS_ENABLED %}<td>{{ attendee.managers[0]|form_link if attendee.managers else 'None' }}</td>{% endif %}
                 <td id="group_{{ attendee.id }}">
                     {% if attendee.group %}
-                    <a href="../group_admin/form?id={{ attendee.group.id }}">{{ attendee.group.name }}</a>
+                    {{ attendee.group|form_link }}
                     {% elif attendee.group_name %}
                     {{ attendee.group_name }}
                     {% endif %}

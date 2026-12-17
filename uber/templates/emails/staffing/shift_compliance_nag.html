@@ -12,7 +12,7 @@
 {% set violations = attendee.shift_compliance_violations %}
 {# One line per hours target, however many core nights share it. #}
 {% for hours, reqs in violations|selectattr('kind', 'equalto', c.CORE)|groupby('required_weighted_hours') %}
-  <li>Reach at least {{ hours }} weighted shift hours (you currently have {{ attendee.weighted_hours }}), needed for the night{{ reqs|length|pluralize }} of {% for req in reqs %}{{ req.night_date|date("%A, %B %-d") }}{% if not loop.last %}{{ ' and ' if loop.revindex == 2 else ', ' }}{% endif %}{% endfor %}.</li>
+  <li>Reach at least {{ hours }}{% if c.SHIFT_WEIGHTING_ENABLED %} weighted{% endif %} shift hours (you currently have {{ attendee.weighted_hours }}), needed for the night{{ reqs|length|pluralize }} of {% for req in reqs %}{{ req.night_date|date("%A, %B %-d") }}{% if not loop.last %}{{ ' and ' if loop.revindex == 2 else ', ' }}{% endif %}{% endfor %}.</li>
 {% endfor %}
 {% for req in violations if req.kind != c.CORE %}
   <li>Pick up a shift overlapping {{ req.shift_window_start|datetime_local("%A, %B %-d %-I:%M%p") }} - {{ req.shift_window_end|datetime_local("%-I:%M%p") }} ({{ req.kind_label }}), needed for the night of {{ req.night_date|date("%A, %B %-d") }}.</li>

@@ -4,7 +4,7 @@
 {{ attendee.first_name }},
 
 <br/><br/>
-{% if group.status not in [c.CANCELLED, c.DECLINED] %}
+{% if closing_waitlist %}
 I am sorry to inform you that only a few spaces opened up for the waitlist, and unfortunately your group ({{ group.name }}) did not make it into the {{ c.EVENT_NAME }} {{ c.DEALER_LOC_TERM }} this year, which is why your application is now being declined.
 
 <br/><br/>If you would still like to attend {{ c.EVENT_NAME }} as an attendee,

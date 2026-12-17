@@ -21,7 +21,7 @@ import six
 import sqlalchemy
 from dateutil import parser as dateparser
 from pytz import UTC
-from sqlalchemy import and_, func, or_, create_engine
+from sqlalchemy import and_, case, func, or_, create_engine
 from sqlalchemy.dialects.postgresql.json import JSONB
 from sqlalchemy.event import listen
 from sqlalchemy.exc import IntegrityError, NoResultFound
@@ -1483,23 +1483,26 @@ class UberSession(sqlalchemy.orm.Session):
             settlements['completed'] = counts_base_query.filter(or_(TerminalSettlement.error != '',
                                                                     TerminalSettlement.response != {})).group_by(
                                                                         TerminalSettlement.batch_timestamp).order_by(
-                                                                        TerminalSettlement.batch_timestamp
+                                                                        TerminalSettlement.batch_timestamp.desc()
                                                                         ).all()
 
             settlements['succeeded'] = dict(counts_base_query.filter(TerminalSettlement.error == '',
                                                                      TerminalSettlement.response != {}).group_by(
-                                                                         TerminalSettlement.batch_timestamp).all())
+                                                                         TerminalSettlement.batch_timestamp).order_by(
+                                                                        TerminalSettlement.batch_timestamp.desc()).all())
 
             settlements['in_progress'] = self.query(TerminalSettlement.batch_timestamp,
                                                     TerminalSettlement.batch_who,
                                                     TerminalSettlement.workstation_num,
                                                     TerminalSettlement.terminal_id
                                                     ).filter(TerminalSettlement.error == '',
-                                                             TerminalSettlement.response == {}).all()
+                                                             TerminalSettlement.response == {}).order_by(
+                                                            TerminalSettlement.batch_timestamp.desc()).all()
 
             settlements['errors'] = {}
             settlements['batch_info'] = dict(self.query(TerminalSettlement.batch_timestamp,
-                                                        TerminalSettlement.batch_who).distinct().all())
+                                                        TerminalSettlement.batch_who).distinct().order_by(
+                                                            TerminalSettlement.batch_timestamp.desc()).all())
 
             for timestamp, who in settlements['batch_info'].items():
                 settlements['errors'][timestamp] = self.query(TerminalSettlement.workstation_num,
@@ -1651,7 +1654,8 @@ class UberSession(sqlalchemy.orm.Session):
                 self.delete(code)
                 pc_group.promo_codes.remove(code)
 
-        def add_to_print_queue(self, attendee, printer_id, reg_station, print_fee=None, dry_run=False):
+        def add_to_print_queue(self, attendee, printer_id, reg_station, print_fee=None, dry_run=False,
+                               checking_in=False):
             from uber.models import PrintJob
             fields = [
                     'badge_printed_name',
@@ -1674,6 +1678,8 @@ class UberSession(sqlalchemy.orm.Session):
                 errors.append("Attendee is missing a date of birth.")
             elif not attendee.age_now_or_at_con:
                 errors.append("Attendee's date of birth is not recognized as a date.")
+            elif not attendee.checked_in and not checking_in and not c.HAS_REG_ADMIN_ACCESS:
+                errors.append("This attendee is not checked in yet.")
 
             attendee_fields = attendee.to_dict(fields)
 
@@ -1751,8 +1757,10 @@ class UberSession(sqlalchemy.orm.Session):
 
             """
             lower_bound, upper_bound = c.BADGE_RANGES[badge_type]
+            exclude_ids = [model.id for model in self.dirty if isinstance(model, BadgeInfo)]
 
             return self.query(BadgeInfo).options(lazyload(BadgeInfo.attendee)).filter(
+                ~BadgeInfo.id.in_(exclude_ids),
                 BadgeInfo.attendee_id == None,  # noqa: E711
                 BadgeInfo.ident >= lower_bound,
                 BadgeInfo.ident <= upper_bound).order_by(BadgeInfo.ident).limit(1).first()
@@ -1858,17 +1866,26 @@ class UberSession(sqlalchemy.orm.Session):
 
             return self.query(Job).filter_by(**job_filter) \
                 .options(
-                    subqueryload(Job.department),
-                    subqueryload(Job.required_roles),
-                    subqueryload(Job.shifts).subqueryload(Shift.attendee).subqueryload(Attendee.group)) \
+                    joinedload(Job.department),
+                    selectinload(Job.required_roles),
+                    selectinload(Job.shifts).joinedload(Shift.attendee).joinedload(Attendee.group)) \
                 .order_by(Job.start_time, Job.name)
 
-        def staffers_for_dropdown(self):
-            query = self.query(Attendee.id, Attendee.full_name).filter(Attendee.is_valid == True,
-                                                                       Attendee.staffing == True)
+        def staffers_for_dropdown(self, department_id=None):
+            query = self.query(Attendee.id, Attendee.full_name, BadgeInfo.ident).filter(
+                Attendee.is_valid == True, Attendee.staffing == True).outerjoin(Attendee.active_badge)
+            total_hours = self.query(Attendee.id, func.sum(Job.weight * (Job.duration + case((Job.extra15 == True, 15), else_=0))) / 60).filter(
+                Attendee.is_valid == True, Attendee.staffing == True).outerjoin(Attendee.shifts).outerjoin(Shift.job).group_by(Attendee.id)
+            
+            if department_id:
+                query = query.join(Attendee.assigned_depts).filter(Department.id == department_id)
+                total_hours = total_hours.join(Attendee.assigned_depts).filter(Department.id == department_id)
+
+            total_hours_dict = {id: hours for id, hours in total_hours}
+
             return [
-                {'id': id, 'full_name': full_name.title()}
-                for id, full_name in query.order_by(Attendee.full_name)]
+                {'id': id, 'full_name': full_name.title(), 'badge_num': badge_num,
+                 'total_hours': total_hours_dict[id]} for id, full_name, badge_num in query.order_by(Attendee.full_name)]
 
         def dept_heads(self, department_id=None):
             if department_id:
@@ -2173,6 +2190,12 @@ class UberSession(sqlalchemy.orm.Session):
             assign an Attendee to a Job by creating a Shift
             :return: 'None' on success, error message on failure
             """
+            if not attendee_id:
+                return 'Please select an attendee to assign to this shift.'
+
+            if not job_id:
+                return 'No shift ID provided.'
+
             # populate_existing reloads job.shifts that this session may already hold, so the slot and
             # duplicate checks below count shifts committed by other requests.
             job = self.query(Job).filter(Job.id == job_id).populate_existing().one()
