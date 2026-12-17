@@ -2359,8 +2359,10 @@ c.JOB_PAGE_OPTS = (
     ('index', 'Calendar View'),
     ('signups', 'Signups View'),
     ('staffers', 'Staffer Summary'),
-    ('current', 'Shift Check-In'),
 )
+if c.SHIFT_CHECKIN_ENABLED:
+    c.JOB_PAGE_OPTS = c.JOB_PAGE_OPTS + (('current', 'Shift Check-In'),)
+
 c.WEIGHT_OPTS = (
     ('0.5', 'x0.5'),
     ('1.0', 'x1.0'),

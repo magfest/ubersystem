@@ -140,8 +140,6 @@ c.MENU = MenuItem(name='Root', submenu=[
         MenuItem(name='View/Edit Shift Schedule', href='../shifts_admin/'),
         MenuItem(name='Unfilled Shifts', href='../shifts_admin/unfilled_shifts'),
         MenuItem(name='Shift Signups', href='../shifts_admin/signups'),
-        MenuItem(name='Shift Check-In/Check-Out', href='../shifts_admin/current'),
-        MenuItem(name='Mobile Shift Check-In', href='../shifts_admin/check_in_badge_num'),
     ]),
 
     MenuItem(name='Registration', submenu=[
@@ -168,6 +166,10 @@ c.MENU = MenuItem(name='Root', submenu=[
         MenuItem(name='Badges Sold Graph', href='../statistics/badges_sold'),
     ]),
 ])
+
+if c.SHIFT_CHECKIN_ENABLED:
+    c.MENU['Staffing'].append_menu_item(MenuItem(name='Shift Check-In/Check-Out', href='../shifts_admin/current'))
+    c.MENU['Staffing'].append_menu_item(MenuItem(name='Mobile Shift Check-In', href='../shifts_admin/check_in_badge_num'))
 
 
 if c.DEPT_CHECKLIST_OPEN or (c.DEPT_CHECKLIST_START and c.DEV_BOX):
