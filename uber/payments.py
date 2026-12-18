@@ -1988,12 +1988,14 @@ class ReceiptManager:
                 if not c.AT_THE_CON and (c.ATTENDEE_ACCOUNTS_ENABLED or getattr(model, 'group', None)):
                     model.badge_pickup_group_id = None
                     session.add(model)
-                session.commit()
-
-                session.refresh(badge_pickup_group)
-                if len(badge_pickup_group.attendees) == 0:
-                    session.delete(badge_pickup_group)
                     session.commit()
+                else:
+                    session.commit()
+
+                    session.refresh(badge_pickup_group)
+                    if len(badge_pickup_group.attendees) == 0:
+                        session.delete(badge_pickup_group)
+                        session.commit()
 
             # TODO: These notifications are reporting the total, not what was just paid
             if model and isinstance(model, Group) and model.is_dealer and not txn.receipt.open_purchase_items:
