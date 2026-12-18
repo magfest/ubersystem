@@ -40,7 +40,7 @@ def send_sms_with_client(twilio_client, to, body, from_):
         if not twilio_client:
             log.error('No twilio client configured')
         elif c.DEV_BOX and to not in c.TESTING_PHONE_NUMBERS:
-            log.info('We are in DEV BOX mode, so we are not sending {!r} to {!r}', body, to)
+            log.info('We are in DEV BOX mode, so we are not sending %r to %r', body, to)
         else:
             message = twilio_client.messages.create(to=to, body=body, from_=normalize_phone(from_))
             sleep(0.1)  # Avoid hitting rate limit.
