@@ -9,7 +9,7 @@ from uber.custom_tags import time_day_local
 from uber.decorators import all_renderable, csv_file, site_mappable, multifile_zipfile, xlsx_file
 from uber.errors import HTTPRedirect
 from uber.files import FileService
-from uber.models import File, Group, GuestAutograph, GuestGroup, GuestMerch, GuestTravelPlans
+from uber.models import Group, GuestAutograph, GuestGroup, GuestMerch, GuestTravelPlans
 from uber.utils import convert_to_absolute_url, filename_extension
 
 
@@ -182,11 +182,9 @@ class Root:
                 GuestMerch.selling_merch == c.ROCK_ISLAND,
                 GuestGroup.group_id == Group.id).filter(
                 *empty_filter).order_by(func.lower(Group.name)).all()
-        
-        guest_tracks = defaultdict(list)
-        tracks = session.query(File).filter(File.fk_model == 'GuestGroup')
-        for track in tracks:
-            guest_tracks[track.fk_id].append(track.html_link)
+
+        guest_ids = [guest.merch.id for guest in guest_groups]
+        guest_tracks = FileService.files_by_fk_id(session, guest_ids, ['GuestMerch'], and_flags=['sample_track'])
 
         return {
             'guest_groups': [guest for guest in guest_groups if session.admin_can_see_guest_group(guest)],

@@ -38,7 +38,7 @@
   {% if guest_merch.guest.group_type != c.MIVS %}
   <div class="col header-group sample-tracks">
     <div class="form-text">Sample Tracks</div>
-    <div>{{ guest_tracks|join('<br/>')|default("No Tracks Uploaded",true) }}</div>
+    <div>{{ guest_tracks|map(attribute='html_link')|join('<br/>'|safe)|default("No Tracks Uploaded",true) }}</div>
   </div>
   <div class="col header-group meet-and-greet">
     <div class="form-text">Meet N Greet Requested</div>
@@ -178,7 +178,7 @@
             {%- endif %}
             <div class="clearfix"></div>
           </h2>
-          {{ guest_merch_contact_info(guest_merch, guest_tracks[guest.id]) }}
+          {{ guest_merch_contact_info(guest_merch, guest_tracks[guest_merch.id]) }}
         </div>
         {{ guests_macros.inventory_table_with_err('card-body', suppress_preview=True) }}
       </div>
@@ -198,7 +198,7 @@
       <div class="clearfix"></div>
       {{ empty_filter(only_empty) }}
     </h1>
-    {{ guest_merch_contact_info(guest_merch, guest_tracks[guest.id]) }}
+    {{ guest_merch_contact_info(guest_merch, guest_tracks[guest_merch.id]) }}
     {{ guests_macros.inventory_table_with_err(suppress_preview=False) }}
   {% else %}
     <h1>
