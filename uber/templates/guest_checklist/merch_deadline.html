@@ -422,6 +422,7 @@
                     url: 'delete_sample_track',
                     data: {
                       id: id,
+                      guest_id: '{{ guest.id }}',
                       csrf_token: csrf_token
                     },
                     success: function(response, status) {
