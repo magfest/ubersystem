@@ -14,7 +14,8 @@ from uber.utils import get_api_service_from_server, slugify
 
 def _create_copy_department(from_department):
     to_department = Department()
-    for field in ['name', 'description', 'solicits_volunteers', 'max_consecutive_minutes']:
+    for field in ['name', 'description', 'solicits_volunteers', 'max_consecutive_minutes',
+                  'from_email', 'manages_panels', 'handles_cash', 'panels_desc']:
         if field in from_department:
             setattr(to_department, field, from_department[field])
 
@@ -31,7 +32,7 @@ def _copy_department_roles(to_department, from_department):
     to_dept_roles_by_id = to_department.dept_roles_by_id
     to_dept_roles_by_name = to_department.dept_roles_by_name
     dept_role_map = {}
-    for from_dept_role in from_department['dept_roles']:
+    for from_dept_role in from_department.get('dept_roles', []):
         to_dept_role = to_dept_roles_by_id.get(from_dept_role['id'], [None])[0]
         if not to_dept_role:
             to_dept_role = to_dept_roles_by_name.get(from_dept_role['name'], [None])[0]
@@ -75,17 +76,25 @@ def _copy_department_shifts(service, to_department, from_department, dept_role_m
         EPOCH_DELTA = c.EPOCH - FROM_EPOCH
 
     for from_job in from_department['jobs']:
+        start_time = dateparser.parse(from_job['start_time'])
+
+        try:
+            start_time = UTC.localize(start_time)
+        except ValueError:
+            # tzinfo is already set, so we don't need to do anything
+            pass
+
         to_job = Job(
             name=from_job['name'],
             description=from_job['description'],
             duration=from_job['duration'],
             extra15=from_job['extra15'],
             slots=from_job['slots'],
-            start_time=UTC.localize(dateparser.parse(from_job['start_time'])) + EPOCH_DELTA,
+            start_time=start_time + EPOCH_DELTA,
             visibility=from_job['visibility'],
             weight=from_job['weight'],
             department_id=to_department.id)
-        for from_required_role in from_job['required_roles']:
+        for from_required_role in from_job.get('required_roles', []):
             to_job.required_roles.append(dept_role_map[from_required_role['id']])
         if from_job.get('job_template_id'):
             to_job.template = dept_template_map[from_job['job_template_id']]
@@ -242,7 +251,14 @@ class Root:
                                 setattr(to_dept_attraction, attr, from_dept_attraction.get(attr, None))
                             old_signups_open_time = from_dept_attraction.get('signups_open_time', None)
                             if old_signups_open_time:
-                                signups_open_time = UTC.localize(dateparser.parse(old_signups_open_time))
+                                signups_open_time = dateparser.parse(old_signups_open_time)
+
+                                try:
+                                    signups_open_time = UTC.localize(signups_open_time)
+                                except ValueError:
+                                    # tzinfo is already set, so we don't need to do anything
+                                    pass
+
                                 to_dept_attraction.signups_open_time = signups_open_time.replace(year=signups_open_time.year + 1)
                             to_department.attractions.append(to_dept_attraction)
 
