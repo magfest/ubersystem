@@ -101,7 +101,9 @@ def check_duplicate_registrations():
                         .filter(Attendee.badge_status == c.COMPLETED_STATUS).options(joinedload(Attendee.group)) \
                         .order_by(Attendee.registered):
                     if not a.group or (not a.group.is_dealer or a.group.status not in [c.WAITLISTED, c.UNAPPROVED]):
-                        grouped[a.full_name, a.email.lower()].append(a)
+                        attendee_dict = a.to_dict(Attendee.to_dict_default_attrs + ['badge_type_label', 'paid_label'])
+                        attendee_dict['group'] = a.group.to_dict(['id', 'name', 'amount_unpaid']) if a.group else {}
+                        grouped[a.full_name, a.email.lower()].append(attendee_dict)
 
                 dupes = {k: v for k, v in grouped.items() if len(v) > 1}
 

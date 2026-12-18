@@ -91,7 +91,8 @@ class Root:
         attendees = session.query(Attendee).filter(
             filter).join(Attendee.active_receipt).outerjoin(ModelReceipt.receipt_items).outerjoin(ModelReceipt.receipt_discounts).group_by(
                 ModelReceipt.id).group_by(Attendee.id).having(
-                    Attendee.default_cost_cents != (ModelReceipt.fkless_item_total_sql - ModelReceipt.discount_total_sql)).options(lazyload("*"))
+                    Attendee.default_cost_cents != (ModelReceipt.fkless_item_total_sql - ModelReceipt.discount_total_sql)).options(
+                        lazyload(Attendee.active_badge))
 
         return {
             'attendees': attendees,
@@ -114,7 +115,7 @@ class Root:
                 ModelReceipt.receipt_txns).join(item_subquery, Attendee.id == item_subquery.c.owner_id).group_by(
                     ModelReceipt.id).group_by(Attendee.id).group_by(item_subquery.c.item_total).having(
                         and_((ModelReceipt.payment_total_sql - ModelReceipt.refund_total_sql) != item_subquery.c.item_total,
-                             filter)).options(lazyload("*"))
+                             filter)).options(lazyload(Attendee.active_badge))
         
         if include_no_receipts:
             attendees_no_receipts = session.query(Attendee).outerjoin(
