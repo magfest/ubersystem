@@ -209,8 +209,6 @@
         show_dates=False, show_payment_type=False) }}
 {% endcall %}
 
-{% set _dmin = c.HOTEL_LOTTERY_CHECKIN_START|datetime_local('%Y-%m-%d') if c.HOTEL_LOTTERY_CHECKIN_START else '' %}
-{% set _dmax = c.HOTEL_LOTTERY_CHECKOUT_END|datetime_local('%Y-%m-%d') if c.HOTEL_LOTTERY_CHECKOUT_END else '' %}
 {% for ra in assignments %}
 {% call modal_form_open('room-dates-modal-' ~ ra.id, 'Edit Dates', ra) %}
   <div class="row g-2">
@@ -219,8 +217,7 @@
     <div class="col">
       <label class="form-label" for="{{ field }}_{{ ra.id }}">{{ label }}</label>
       <input type="date" class="form-control room-date" name="{{ field }}" id="{{ field }}_{{ ra.id }}"
-             value="{{ value or '' }}"
-             {% if _dmin %}min="{{ _dmin }}"{% endif %} {% if _dmax %}max="{{ _dmax }}"{% endif %} />
+             value="{{ value or '' }}" />
     </div>
     {% endfor %}
   </div>
