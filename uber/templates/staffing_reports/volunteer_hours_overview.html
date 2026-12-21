@@ -2,43 +2,7 @@
 {% block title %}Volunteer Hours Overview{% endblock %}
 {% block content %}
   <script type="text/javascript">
-      $.fn.dataTable.ext.search.push(
-          function( settings, data, dataIndex ) {
-              var min_hours = parseFloat( $('#min_hours').val());
-              var max_hours = parseFloat( $('#max_hours').val());
-              var hours = parseFloat( data[5] ) || 0;
-
-              var min_worked = parseFloat( $('#min_worked').val());
-              var max_worked = parseFloat( $('#max_worked').val());
-              var worked = parseFloat( data[6] ) || 0;
-
-              var show_hotel = ($('#show_all').is(':visible'));
-              var hotel_assigned = (data[8] == "yes");
-
-              if ( ( isNaN( min_hours ) && isNaN( max_hours ) ) ||
-                  ( isNaN( min_hours ) && hours <= max_hours ) ||
-                  ( min_hours <= hours   && isNaN( max_hours ) ) ||
-                  ( min_hours <= hours   && hours <= max_hours ) )
-              {
-                  if ( ( isNaN( min_worked ) && isNaN( max_worked ) ) ||
-                      ( isNaN( min_worked ) && worked <= max_worked ) ||
-                      ( min_worked <= worked   && isNaN( max_worked ) ) ||
-                      ( min_worked <= worked   && worked <= max_worked ) )
-                  {
-                      if ( !show_hotel || hotel_assigned )
-                      {
-                          return true;
-                      }
-                      return false;
-                  }
-                  return false;
-              }
-              return false;
-          }
-      );
-
       $().ready(function() {
-          $('#show_all').hide();
           var dtable = $('#volunteer_hours').DataTable({
               dom: 'Bfrtip',
               buttons: [
@@ -51,21 +15,31 @@
               ]
           });
 
-          $('#show_hotel a').click(function() {
-              $('#show_all').show();
-              $('#show_hotel').hide();
-          });
-          $('#show_all a').click(function() {
-              $('#show_hotel').show();
-              $('#show_all').hide();
+          var column = function (name) { return dtable.column(name + ':name').index(); };
+          var hoursCol = column('filter_hours'), workedCol = column('worked'), hotelCol = column('hotel');
+
+          var inRange = function (value, min, max) {
+              return (isNaN(min) || min <= value) && (isNaN(max) || value <= max);
+          };
+
+          $.fn.dataTable.ext.search.push(function (settings, data) {
+              var hours = parseFloat(data[hoursCol]) || 0;
+              var worked = parseFloat(data[workedCol]) || 0;
+              if (!inRange(hours, parseFloat($('#min_hours').val()), parseFloat($('#max_hours').val())) ||
+                      !inRange(worked, parseFloat($('#min_worked').val()), parseFloat($('#max_worked').val()))) {
+                  return false;
+              }
+
+              var wanted = $('#hotel_source').val() || [];
+              if (!wanted.length) {
+                  return true;
+              }
+              var sources = data[hotelCol].split(',').map(function (source) { return source.trim(); });
+              return wanted.some(function (source) { return sources.indexOf(source) !== -1; });
           });
 
-          $('#min_hours, #max_hours, #min_worked, #max_worked').keyup( function() {
-              dtable.draw();
-          } );
-          $('#show_all a, #show_hotel a').click( function() {
-              dtable.draw();
-          } );
+          $('#min_hours, #max_hours, #min_worked, #max_worked').keyup(function () { dtable.draw(); });
+          $('#hotel_source').change(function () { dtable.draw(); });
       });
   </script>
 
@@ -79,10 +53,12 @@
         Max: <input type="text" class="form-control" id="max_hours" name="max_hours"></p>
       </div>
       {% endif %}
-      <div class="col">
-        <p class="text-center"><span id="show_all" class="show_or_hide_hotel"><a href="#">View all volunteers instead of only those who have been assigned hotel space</a>.</span>
-          <span id="show_hotel"><a href="#">View only volunteers who have been assigned hotel space</a>.</span>
-        </p>
+      <div class="col-3">
+        <label for="hotel_source"><strong>Filter by Hotel Room</strong></label>
+        <select id="hotel_source" class="form-select" multiple size="{{ hotel_sources|length }}">
+          {% for source in hotel_sources %}<option value="{{ source }}">{{ source }}</option>{% endfor %}
+        </select>
+        <small class="form-text">Select several with Ctrl/Cmd-click; none selected shows everyone.</small>
       </div>
       <div class="col-3">
         <strong>Filter by Hours Worked</strong>
@@ -104,10 +80,15 @@
         <th>First Name</th>
         <th>Legal Name</th>
         <th>Email</th>
-        <th>{% if c.SHIFT_WEIGHTING_ENABLED %}Unweighted {% endif %}Hours</th>
-        {% if c.SHIFT_WEIGHTING_ENABLED %}<th>Weighted Hours</th>{% endif %}
-        <th>Hours Worked</th>
+        {% if c.SHIFT_WEIGHTING_ENABLED %}
+        <th>Unweighted Hours</th>
+        <th data-name="filter_hours">Weighted Hours</th>
+        {% else %}
+        <th data-name="filter_hours">Hours</th>
+        {% endif %}
+        <th data-name="worked">Hours Worked</th>
         <th>Supporter Package</th>
+        <th data-name="hotel">Hotel Room</th>
       </tr>
       </thead>
       <tbody>
@@ -122,6 +103,7 @@
           {% if c.SHIFT_WEIGHTING_ENABLED %}<td>{{ volunteer.weighted_hours }}</td>{% endif %}
           <td>{{ volunteer.worked_hours }}</td>
           <td>{{ (volunteer.amount_extra >= c.SUPPORTER_LEVEL)|yesno }}</td>
+          <td>{{ volunteer.hotel_room_sources|join(', ') or 'None' }}</td>
         </tr>
       {% endfor %}
       </tbody>

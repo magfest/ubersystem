@@ -2905,6 +2905,11 @@ class Attendee(MagModel, TakesPaymentMixin, table=True):
         return list(rooms.values())
 
     @property
+    def hotel_room_sources(self):
+        """Sorted source_category of every live released room this attendee booked or sleeps in."""
+        return sorted({ra.source_category for ra in self.live_released_rooms})
+
+    @property
     def released_occupied_rooms(self):
         """occupied_rooms minus rows from a not-yet-awarded lottery run."""
         return [ra for ra in (self.occupied_rooms or []) if ra.is_released]
