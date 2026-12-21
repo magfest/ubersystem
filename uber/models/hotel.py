@@ -1238,6 +1238,19 @@ class RoomAssignment(MagModel, table=True):
             c.MANUAL: 'Hotel admin',
         }.get(self.assignment_reason, self.assignment_reason_label)
 
+    @property
+    def source_category(self):
+        """source_label collapsed to the four buckets the staffing reports filter on."""
+        if self.lottery_run_id or self.assignment_reason in (c.LOTTERY_AWARD, c.SUITE_CONNECTOR):
+            if self.lottery_run:
+                staff = self.lottery_run.lottery_group == 'staff'
+            else:
+                staff = bool(self.lottery_application and self.lottery_application.is_staff_entry)
+            return 'Staff lottery' if staff else 'Attendee lottery'
+        if self.assignment_reason == c.STAFF_CRASH_SPACE:
+            return 'Crash space'
+        return 'Direct assignment'
+
     @hybrid_property
     def in_hotel_export(self):
         """Sent to the hotel: live rooms, plus any room the hotel has confirmed,

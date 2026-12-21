@@ -11,7 +11,7 @@ from sqlalchemy.orm import subqueryload, selectinload
 
 from uber.config import c
 from uber.decorators import all_renderable, csv_file, render
-from uber.models import Attendee, Department, DeptMembership, Job
+from uber.models import Attendee, Department, DeptMembership, Job, RoomAssignment
 
 
 def volunteer_checklists(session):
@@ -105,9 +105,12 @@ class Root:
         }
 
     def volunteer_hours_overview(self, session, message=''):
-        attendees = session.staffers()
+        attendees = session.staffers().options(
+            selectinload(Attendee.room_assignments).selectinload(RoomAssignment.lottery_run),
+            selectinload(Attendee.occupied_rooms).selectinload(RoomAssignment.lottery_run))
         return {
             'volunteers': attendees,
+            'hotel_sources': ['None', 'Staff lottery', 'Attendee lottery', 'Crash space', 'Direct assignment'],
             'message': message,
         }
     
