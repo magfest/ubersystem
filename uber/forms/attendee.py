@@ -66,9 +66,13 @@ class PersonalInfo(AddressForm):
     def get_non_admin_locked_fields(self, attendee):
         locked_fields = []
 
-        # Badges from the waitlist have these fields locked even if they're pending or placeholder
-        if attendee.waitlist_signup:
-            locked_fields.extend(['first_name', 'last_name', 'legal_name', 'same_legal_name', 'birthdate'])
+        # Non-transferable badges have these fields locked even if they're pending or placeholder
+        if attendee.waitlist_signup or attendee.transferable == c.CANNOT_TRANSFER:
+            locked_fields.extend(['first_name', 'last_name', 'legal_name', 'same_legal_name'])
+
+        # Badges from the waitlist are additionally restricted on DOB, if we offer separate badges based on age
+        if attendee.waitlist_signup and c.CHILD_BADGE_TYPE_ENABLED and c.CHILD_BADGE in c.WAITLIST_BADGE_TYPES:
+            locked_fields.append('birthdate')
 
         if attendee.is_new or attendee.badge_status == c.PENDING_STATUS or attendee.paid == c.PENDING:
             return locked_fields
