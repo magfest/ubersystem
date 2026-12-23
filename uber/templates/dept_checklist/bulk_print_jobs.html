@@ -88,7 +88,7 @@
                 {% if request.paper_type != c.CUSTOM and request.size != c.CUSTOM %}None{% endif %}
             </td>
             <td>{{ request.notes|default("None", true) }}</td>
-            <td>{{ request.required|yesno|title }}</td>
+            <td>{{ request.important|yesno|title }}</td>
             <td>
                 <div class="d-flex gap-1">
                 <button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#request-modal-{{ request.id }}">Edit</button>
