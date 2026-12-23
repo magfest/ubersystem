@@ -11,10 +11,6 @@
 
 <h2> Volunteer Checklist for {{ attendee.full_name }} </h2>
 
-<div style="font-style:italic ; text-align:center">
-    If you aren't {{ attendee.full_name }}, <a href="login">click here</a> to log in as yourself.
-</div>
-
 {% set _violations = attendee.shift_compliance_violations %}
 {% if _violations and c.AFTER_SHIFTS_CREATED %}
 <div class="alert alert-warning">
