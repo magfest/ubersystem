@@ -196,7 +196,7 @@ class GuestGroup(MagModel, table=True):
     
     @property
     def hospitality_status(self):
-        return "No Hotel Space" if not self.hotel_included else self.status('hospitality')
+        return "Hospitality Step Not Enabled" if not self.hotel_included else self.status('hospitality')
 
     @property
     def taxes_status(self):

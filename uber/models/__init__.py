@@ -186,7 +186,8 @@ class MagModel(SQLModel):
             elif isinstance(val, uuid.UUID):
                 val = str(val)
             elif isinstance(val, SQLModel):
-                val = val.to_dict()
+                val_fields = fields[field] if isinstance(fields, dict) else None
+                val = val.to_dict(val_fields)
             
             if isinstance(val, InstrumentedList):
                 data[field] = []

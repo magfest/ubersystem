@@ -170,7 +170,7 @@ class Root:
         workstation_assignment = session.query(WorkstationAssignment
                                                ).filter_by(reg_station_id=reg_station_id or -1).first()
 
-        status_list = [c.NEW_STATUS, c.COMPLETED_STATUS, c.WATCHED_STATUS, c.UNAPPROVED_DEALER_STATUS]
+        status_list = [c.NEW_STATUS, c.COMPLETED_STATUS, c.WATCHED_STATUS, c.UNAPPROVED_DEALER_STATUS, c.NOT_ATTENDING]
         filter = [Attendee.badge_status.in_(status_list)] if not invalid else []
         total_count = session.query(Attendee.id).filter(*filter).count()
         count = 0
