@@ -102,16 +102,18 @@ class Root:
 
     @requires_account(GuestGroup)
     @cherrypy.expose(['w9'])
-    def taxes(self, session, guest_id=None, message='', w9=None, **params):
+    def taxes(self, session, guest_id=None, message='', w9_sent=None, **params):
         if not guest_id:
             guest_id = params.pop('id', None)
         assert guest_id, 'Either a guest_id or id is required'
+
         guest = session.guest_group(guest_id)
         guest_taxes = session.guest_taxes(params, restricted=True)
         if cherrypy.request.method == 'POST':
-            if not guest_taxes.w9_sent:
-                message = 'You must confirm that you have uploaded your payment information at the secure document portal'
+            if not w9_sent:
+                message = 'You must confirm that you have uploaded your payment information at the secure document portal.'
             else:
+                guest_taxes.w9_sent = True
                 guest.taxes = guest_taxes
                 session.add(guest_taxes)
                 raise HTTPRedirect('index?id={}&message={}', guest.id, 'Thank you for sending in your payment information!')
@@ -119,6 +121,7 @@ class Root:
         return {
             'guest': guest,
             'guest_taxes': guest.taxes or guest_taxes,
+            'w9_sent': w9_sent,
             'message': message
         }
 
