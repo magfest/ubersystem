@@ -773,7 +773,7 @@ def _waitlist_dupe_error(session, signup):
 
     dupe_signup = session.query(BadgeWaitlistSignup).filter(
         BadgeWaitlistSignup.id != signup.id,
-        BadgeWaitlistSignup.status != c.CANCELLED,
+        ~BadgeWaitlistSignup.status.in_([c.CANCELLED, c.REMOVED, c.EXPIRED]),
         func.lower(func.trim(BadgeWaitlistSignup.first_name)) == first_name,
         func.lower(func.trim(BadgeWaitlistSignup.last_name)) == last_name,
         BadgeWaitlistSignup.birthdate == signup.birthdate).first()
