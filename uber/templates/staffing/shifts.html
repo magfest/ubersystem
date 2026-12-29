@@ -233,6 +233,7 @@
 {% if attendee.shift_signups_available %}
 {{ "event-calendar-3.10.0/event-calendar.min.css"|serve_static_content }}
 {{ "event-calendar-3.10.0/event-calendar.min.js"|serve_static_content }}
+{{ "js/event-calendar-helpers.js"|serve_static_content }}
 
 <script type="text/javascript">
   let signUp = function (id, title, department_name, date) {
@@ -572,7 +573,7 @@
       <em>@ ${eventInfo.extendedProps.department_name}</em></div></div>`;
     
     html = html + `<div class="d-flex flex-column${(extraClasses['fullHeight'] ?? '')} 
-      p-1"><h2 class="${extraClasses['titleSize']} mb-0 text-truncate">${eventInfo.title}`;
+      p-1"><h2 class="${extraClasses['titleSize']} mb-0 text-truncate">${eventInfo.title}${isSplitOnTimeGrid(eventInfo, info.view) ? ' (cont.)' : ''}`;
     if (info.view.type == 'listWeek') {
       if (eventInfo.extendedProps.slots != "") {
         html = html + `</h2><p class="mt-1 mb-1 fs-6"><em>${eventInfo.extendedProps.slots}</em>

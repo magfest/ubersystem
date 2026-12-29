@@ -131,8 +131,8 @@
                 {{ shift.job.department|form_link(new_window=True) }}
                 (<a href="../shifts_admin/index?department_id={{ shift.job.department_id }}" target="_blank">Jobs in dept</a>)
             </td>
-            <td>{{ shift.job.start_time|time_day_local }}</td>
-            <td>{{ shift.job.end_time|time_day_local }}</td>
+            <td>{{ shift.job.start_time|time_day_local(show_date=True) }}</td>
+            <td>{{ shift.job.end_time|time_day_local(show_date=True) }}</td>
             <td>{{ shift.job.duration / 60 }}{% if c.SHIFT_WEIGHTING_ENABLED %} (x{{ shift.job.weight }}){% endif %}</td>
             {% if c.SHIFT_WEIGHTING_ENABLED %}<td>{{ shift.job.weighted_hours }}</td>{% endif %}
             <td id="shift_status_{{ shift.id }}"></td>

@@ -1715,7 +1715,7 @@ class Root:
             'message': params.get('message', ''),
             'shifts': {s.id: s.to_dict(attrs) for s in attendee.shifts},
             'jobs': [
-                (job.id, '({}) [{}] {}'.format(job.timespan(), job.department_name, job.name))
+                (job.id, '({}) [{}] {}'.format(job.timespan(show_date=True), job.department_name, job.name))
                 for job in attendee.available_jobs
                 if job.start_time + timedelta(minutes=job.duration + 120) > localized_now()],
         }

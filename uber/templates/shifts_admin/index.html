@@ -198,6 +198,7 @@ Please select a department above to view its shifts.
 {% block page_scripts %}
 {% if department_id != '' %}
 {{ "event-calendar-3.10.0/event-calendar.min.js"|serve_static_content }}
+{{ "js/event-calendar-helpers.js"|serve_static_content }}
 
 <script type="text/javascript">
    const getDateArray = function(startDate, endDate) {
@@ -260,8 +261,18 @@ $(document).ready(function() {
   let renderEvent = function (info) {
     let eventInfo = info.event;
     if (info.view.type !== 'listWeek') {
-        //Don't alter the grid layout. just the list view.
-        return;
+        //Don't alter the grid layout, except to mark shifts split across days.
+        if (!isSplitOnTimeGrid(eventInfo, info.view)) {
+            return;
+        }
+        // Mirrors EventCalendar's default grid content, with (cont.) appended to the title
+        let time = document.createElement('time');
+        time.className = 'ec-event-time';
+        time.textContent = info.timeText;
+        let title = document.createElement('h4');
+        title.className = 'ec-event-title';
+        title.textContent = `${eventInfo.title} (cont.)`;
+        return {domNodes: [time, title]};
     }
     let html = `<div class="ec-event-time">${info.timeText}</div>
                 <div class="ec-event-tag-middle"style="background-color:${eventInfo.backgroundColor};"></div>
