@@ -108,12 +108,12 @@ def datetime_local_filter(dt, fmt='%-I:%M%p %Z on %A, %b %-e', append_ord=False)
 
 
 @JinjaEnv.jinja_filter
-def time_day_local(dt):
+def time_day_local(dt, show_date=False):
     if not dt:
         return ''
     dt_local = dt.astimezone(c.EVENT_TIMEZONE)
     time_str = dt_local.strftime('%-I:%M%p').lstrip('0').lower()
-    day_str = dt_local.strftime('%a')
+    day_str = dt_local.strftime('%a %-m/%-d' if show_date else '%a')
     return safe_string('<nobr>{} {}</nobr>'.format(time_str, day_str))
 
 

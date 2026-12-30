@@ -71,6 +71,7 @@ label.radio-label {
 
 {{ "event-calendar-3.10.0/event-calendar.min.css"|serve_static_content }}
 {{ "event-calendar-3.10.0/event-calendar.min.js"|serve_static_content }}
+{{ "js/event-calendar-helpers.js"|serve_static_content }}
 
 <style>
     .ec-timeline .ec-time, .ec-timeline .ec-line {
@@ -217,7 +218,7 @@ let renderEvent = function (info) {
       return;
     }
 
-    html = `<h2 class="overflow-hidden offset-scroll h6 mb-0 p-1" id="event-${eventInfo.id}">${eventInfo.title}</h2>`;
+    html = `<h2 class="overflow-hidden offset-scroll h6 mb-0 p-1" id="event-${eventInfo.id}">${eventInfo.title}${isSplitOnTimeGrid(eventInfo, info.view) ? ' (cont.)' : ''}</h2>`;
     return {
       html: html,
     }

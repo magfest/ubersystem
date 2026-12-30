@@ -800,9 +800,12 @@ class MagModel(SQLModel):
 
         return self
 
-    def timespan(self, minute_increment=1):
+    def timespan(self, minute_increment=1, show_date=False):
         def minutestr(dt):
             return '' if dt.minute == 0 else dt.strftime(':%M')
+
+        def daystr(dt, day_format):
+            return dt.strftime(day_format + (' %-m/%-d' if show_date else ''))
 
         timespan = timedelta(minutes=minute_increment * self.duration)
         endtime = self.start_time_local + timespan
@@ -811,13 +814,13 @@ class MagModel(SQLModel):
         endstr = endtime.strftime('%I').lstrip('0') + minutestr(endtime) + endtime.strftime('%p').lower()
 
         if self.start_time_local.day == endtime.day:
-            endstr += endtime.strftime(' %A')
+            endstr += ' ' + daystr(endtime, '%A')
             if self.start_time_local.hour < 12 and endtime.hour >= 12:
                 return startstr + 'am - ' + endstr
             else:
                 return startstr + '-' + endstr
         else:
-            return startstr + self.start_time_local.strftime('pm %a - ') + endstr + endtime.strftime(' %a')
+            return startstr + 'pm ' + daystr(self.start_time_local, '%a') + ' - ' + endstr + ' ' + daystr(endtime, '%a')
 
 
 from uber.models.admin import *  # noqa: F401,E402,F403
