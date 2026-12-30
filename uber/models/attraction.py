@@ -277,7 +277,7 @@ class Attraction(MagModel, AttractionMixin, table=True):
             return
         
         for event in self.events:
-            if event.populate_schedule:
+            if event.populate_schedule and event.schedule_item:
                 event.schedule_item.department_id = self.department_id
                 event.schedule_item.last_updated = datetime.now(pytz.UTC)
                 session.add(event.schedule_item)
@@ -402,7 +402,7 @@ class AttractionFeature(MagModel, AttractionMixin, table=True):
             return
         
         for event in self.events:
-            if event.populate_schedule:
+            if event.populate_schedule and event.schedule_item:
                 event.schedule_item.name = self.name
                 event.schedule_item.description = event.schedule_description
                 event.schedule_item.last_updated = datetime.now(pytz.UTC)
