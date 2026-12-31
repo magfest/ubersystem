@@ -395,6 +395,11 @@ if c.BADGE_WAITLIST_ENABLED:
         from uber.tasks import redis
 
         if c.AFTER_BADGE_WAITLIST_CLOSED:
+            with Session() as session:
+                refund_pending = session.query(Attendee).filter(Attendee.badge_status == c.WAITLIST_REFUND_STATUS)
+                for badge in refund_pending:
+                    badge.waitlist_refund = None
+                    session.add(badge)
             return
         
         task_in_progress = redis.check_task_progress('badge_waitlist_processing', 'process_badge_waitlist')

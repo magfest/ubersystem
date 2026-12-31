@@ -791,6 +791,7 @@ class Root:
                     signup_errors.append(signup_error)
             else:
                 signup.status = c.CANCELLED
+                signup.refund_badge = None
                 session.add(signup)
                 cancelled_names.append(signup.full_name)
 
