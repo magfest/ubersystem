@@ -399,6 +399,7 @@ if c.BADGE_WAITLIST_ENABLED:
                 refund_pending = session.query(Attendee).filter(Attendee.badge_status == c.WAITLIST_REFUND_STATUS)
                 for badge in refund_pending:
                     badge.waitlist_refund = None
+                    badge.badge_status = c.NEW_STATUS
                     session.add(badge)
             return
         
