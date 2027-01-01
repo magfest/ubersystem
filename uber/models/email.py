@@ -344,7 +344,8 @@ class Email(MagModel, BaseEmailMixin, table=True):
     
     @property
     def new_send_after(self):
-        send_after = datetime.now(pytz.UTC) if self.automated_email.no_send_delay else datetime.now(pytz.UTC) + timedelta(seconds=300)
+        send_after = datetime.now(pytz.UTC) if self.automated_email.fixture.no_send_delay \
+            else datetime.now(pytz.UTC) + timedelta(seconds=300)
 
         if self.automated_email.active_after and self.automated_email.active_after > send_after:
             return self.automated_email.active_after

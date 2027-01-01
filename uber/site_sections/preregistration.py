@@ -2740,8 +2740,6 @@ class Root:
             message = "This registration needs an email address to set up a new account."
         if session.current_attendee_account() and account_email == logged_in_account.normalized_email:
             message = "You cannot grant an account to someone with the same email address as your account."
-            if c.OIDC_ENABLED:
-                message += f" This will not change your {c.OIDC_ACCOUNT_NAME} account login."
 
         if not message:
             account = session.query(AttendeeAccount).filter_by(normalized_email=account_email).first()
@@ -2749,7 +2747,7 @@ class Root:
                 session.add_attendee_to_account(attendee, account)
                 if account.sso_id or not c.OIDC_ENABLED:
                     # Although this exposes someone else's account status to the attendee,
-                    # it is minimally exploitable because it costs you a badge to check
+                    # it is minimally exploitable because it costs you a badge to find out
                     message = f"{attendee.full_name}'s registration has been successfully moved to account {account.email}."
                     EmailService.queue_email(session, 'attendee_account_attendee_added', account,
                                              data={'attendee': attendee, 'from_account_email': logged_in_account.email})
