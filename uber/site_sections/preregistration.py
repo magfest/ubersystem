@@ -200,19 +200,23 @@ def check_account(session, email, password, confirm_password, skip_if_logged_in=
 
 
 def set_up_new_account(session, attendee, email=None):
+    # Even if we have c.ONE_MANAGER_PER_BADGE set, this function should avoid clearing old accounts
+    # That way, if an attendee grants an account but typos the email, the badge doesn't go into limbo
+
     email = email or attendee.email
     token = secrets.token_urlsafe(64)
     account = session.query(AttendeeAccount).filter_by(normalized_email=normalize_email_legacy(email)).first()
-    if account:
-        # An SSO account's password_reset row holds its unused "Claim Your Badge" token
-        if account.password_reset and not account.is_sso_account:
-            session.delete(account.password_reset)
-            session.commit()
-    else:
+    if not account:
         account = session.create_attendee_account(email)
         session.add_attendee_to_account(attendee, account)
 
+        if c.LOCAL_ACCOUNTS_DISABLED:
+            OIDC.send_claim_token(session, account)
+
     if not account.is_sso_account:
+        if account.password_reset:
+            session.delete(account.password_reset)
+            session.commit()
         session.add(PasswordReset(attendee_account=account, hashed=token))
 
         EmailService.queue_email(session, 'local_account_setup', account,
@@ -2726,20 +2730,39 @@ class Root:
 
     @requires_account(Attendee)
     @csrf_protected
-    def grant_account(self, session, id, message=''):
+    def grant_account(self, session, id, message='', **params):
         attendee = session.attendee(id)
         if not attendee:
             message = "Something went wrong. Please try again."
+
+        account_email = normalize_email_legacy(attendee.email)
+        logged_in_account = session.current_attendee_account()
         if not attendee.email:
-            message = "This attendee needs an email address to set up a new account."
-        if session.current_attendee_account() and \
-                normalize_email_legacy(attendee.email) == session.current_attendee_account().normalized_email:
+            message = "This registration needs an email address to set up a new account."
+        if session.current_attendee_account() and account_email == logged_in_account.normalized_email:
             message = "You cannot grant an account to someone with the same email address as your account."
+
         if not message:
-            set_up_new_account(session, attendee)
+            account = session.query(AttendeeAccount).filter_by(normalized_email=account_email).first()
+            if account:
+                session.add_attendee_to_account(attendee, account)
+                if account.sso_id or not c.OIDC_ENABLED:
+                    # Although this exposes someone else's account status to the attendee,
+                    # it is minimally exploitable because it costs you a badge to find out
+                    message = f"{attendee.full_name}'s registration has been successfully moved to account {account.email}."
+                    EmailService.queue_email(session, 'attendee_account_attendee_added', account,
+                                             data={'attendee': attendee, 'from_account_email': logged_in_account.email})
+                elif c.OIDC_ENABLED and (not account.password_reset or account.password_reset.is_expired):
+                    OIDC.send_claim_token(session, account)
+            else:
+                set_up_new_account(session, attendee)
+
+            if c.LOCAL_ACCOUNTS_DISABLED:
+                message = f"An email will be sent to {attendee.email} in the next 5-10 minutes to claim this badge. \
+                    They can claim it under any {c.OIDC_ACCOUNT_NAME} account."
 
         raise HTTPRedirect('homepage?message={}', message or
-                           'An email has been sent to {} to set up their account.'.format(attendee.email))
+                           f'An email will been sent to {attendee.email} in the next 5-10 minutes to set up their account.')
 
     @id_required(Attendee)
     @requires_account(Attendee)
@@ -3234,27 +3257,38 @@ class Root:
         raise HTTPRedirect(f'{page}{message}')
 
     def reset_password(self, session, **params):
+        account_term = f"{c.OIDC_ACCOUNT_NAME} account" if c.OIDC_ACCOUNT_NAME else "account"
+        oidc_message = f"Your {account_term} password is not set here."
+        if c.LOCAL_ACCOUNTS_DISABLED:
+            raise HTTPRedirect(f'../landing/index?message={oidc_message}')
+
         if 'account_email' in params:
             account_email = params['account_email']
             account = session.query(AttendeeAccount).filter_by(
                 normalized_email=normalize_email_legacy(account_email)).first()
+
             if 'admin_url' in params:
                 success_url = "../{}message=Password reset email sent.".format(params['admin_url'])
                 sso_url = "../{}message=SSO accounts do not have passwords.".format(params['admin_url'])
             else:
                 success_url = "../landing/index?message=Check your email for a password reset link."
-                sso_url = "../landing/index?message=Please log in via the staff login link!"
+                if c.OIDC_ENABLED:
+                    sso_url = f'../landing/index?message={oidc_message}'
+                else:
+                    sso_url = "../landing/index?message=Please log in via the staff login link!"
+
             if not account:
-                if c.SSO_EMAIL_DOMAINS:
+                if c.OIDC_ENABLED:
+                    raise HTTPRedirect(f"../landing/index?message=Please log in with your {account_term}.")
+                elif c.SSO_EMAIL_DOMAINS:
                     local, domain = normalize_email(account_email, split_address=True)
                     if domain in c.SSO_EMAIL_DOMAINS:
                         raise HTTPRedirect(sso_url)
-                elif c.OIDC_ENABLED:
-                    raise HTTPRedirect(f"../landing/index?message=Please log in with your {c.OIDC_ACCOUNT_NAME} account")
+
                 # Avoid letting attendees de facto search for other attendees by email
                 raise HTTPRedirect(success_url)
 
-            # An SSO account's password_reset row holds its unused "Claim Your Badge" token, so leave it alone
+            # No password resets for SSO accounts; if they have a PasswordReset that's their claim token
             if account.is_sso_account:
                 raise HTTPRedirect(sso_url)
 

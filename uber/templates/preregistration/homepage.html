@@ -474,22 +474,25 @@
     $(function() {
       $('.new-account-form').on('submit', function(event) {
         event.preventDefault();
+        let newAccountEmail = $(this).find('input[name="new_account_email"]').val();
         var $toSubmit = $(this);
         bootbox.confirm({
-          backdrop: true,
-          message: '<p>Are you sure you want to create a new account for this person?</p>' +
-            'They\'ll receive an email at the address on their registration. ' +
-            'Once they create their account, you will no longer be able to manage their' +
-            ' registration for them.',
-          buttons: {
-            confirm: { label: '<i class="fa fa-plus"></i> Create Account', className: 'btn-success' },
-            cancel: { label: 'Nevermind', className: 'btn-outline-secondary' }
-          },
-          callback: function (result) {
-            if (result) {
-              $toSubmit[0].submit();
+            backdrop: true,
+            title: 'Moving Badge to Its Own Account',
+            message: '<p>Are you sure you want to move this registration to its own account?</p>' +
+                '<p>They\'ll receive an email at the email address ' + newAccountEmail + '.</p>' +
+                'If they have an existing account, the badge will be moved immediately and you ' +
+                'will no longer be able to manage their registration for them. Otherwise, the ' +
+                'badge will still be viewable under your account until they claim it.',
+            buttons: {
+                confirm: { label: 'Yes, Move This Badge to Its Own Account', className: 'btn-primary' },
+                cancel: { label: 'Nevermind', className: 'btn-outline-secondary' }
+            },
+            callback: function (result) {
+                if (result) {
+                $toSubmit[0].submit();
+                }
             }
-          }
         });
       });
     });

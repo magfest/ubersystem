@@ -12,12 +12,21 @@ badge
     {% if account.valid_attendees|length == 1 %}
     {{ account.valid_attendees[0].full_name }},
     {% endif %}
-    <p>We've added a new {{ badge_description(attendee) }} for {% if account.valid_attendees|length == 1 %}you{% else %}{{ attendee.full_name }}{% endif %} to your {{ c.EVENT_NAME_AND_YEAR }} account.</p>
+    <p>
+        {% if from_account_email %}The owner of the account {{ from_account_email }} has moved a badge{% else %}We've added a new {{ badge_description(attendee) }}{% endif %}
+        for {% if account.valid_attendees|length == 1 %}you{% else %}{{ attendee.full_name }}{% endif %} to your {{ c.EVENT_NAME_AND_YEAR }} account.
+    </p>
+
+    {% set whose_badge %}{% if account.valid_attendees|length == 1 %}your{% else %}{{ attendee.first_name }}'s{% endif %}{% endset %}
+
+    {% if from_account_email %}
+    <p>This means you can now manage {{ whose_badge }} badge by logging into your{% if c.OIDC_ENABLED %} {{ c.OIDC_ACCOUNT_NAME }}{% endif %} account, and the owner of the account {{ from_account_email }} can no longer view or manage the badge.</p>
+    {% endif %}
 
     {% if attendee.placeholder %}
-    <p>Please <a href="{{ c.URL_BASE }}/preregistration/confirm?id={{ attendee.id }}" target="_blank">log in and fill out the rest of {% if account.valid_attendees|length == 1 %}your{% else %}{{ attendee.first_name }}'s{% endif %} information here</a>.</p>
+    <p>Please <a href="{{ c.URL_BASE }}/preregistration/confirm?id={{ attendee.id }}" target="_blank">log in and fill out the rest of {{ whose_badge }} information here</a>.</p>
     {% else %}
-    <p>You can <a href="{{ c.URL_BASE }}/preregistration/confirm?id={{ attendee.id }}" target="_blank">view {% if account.valid_attendees|length == 1 %}your{% else %}{{ attendee.first_name }}'s{% endif %} badge here</a>. We recommend checking to make sure the information is accurate.</p>
+    <p>You can <a href="{{ c.URL_BASE }}/preregistration/confirm?id={{ attendee.id }}" target="_blank">view {{ whose_badge }} badge here</a>. We recommend checking to make sure the information is accurate.</p>
     {% endif %}
 
 </body>

@@ -1368,13 +1368,16 @@ class UberSession(sqlalchemy.orm.Session):
             return new_account
 
         def add_attendee_to_account(self, attendee, account):
-            unclaimed_account = account.hashed != '' and not account.is_sso_account
+            if account.is_sso_account:
+                account_claimed = not c.OIDC_ENABLED or account.sso_id
+            else:
+                account_claimed = account.hashed != ''
 
             if account.sso_id and attendee.admin_account and attendee.admin_account.sso_id and attendee.admin_account.sso_id != account.sso_id:
                 log.error(f"Tried to add attendee {attendee.full_name} to account {account.email}, but their admin account has already been claimed.")
                 return
 
-            if c.ONE_MANAGER_PER_BADGE and attendee.managers and not unclaimed_account:
+            if c.ONE_MANAGER_PER_BADGE and attendee.managers and account_claimed:
                 attendee.managers.clear()
             if attendee not in account.attendees:
                 account.unused_years = 0
