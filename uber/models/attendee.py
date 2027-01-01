@@ -3154,11 +3154,12 @@ class AttendeeAccount(MagModel, table=True):
 
     @property
     def is_sso_account(self):
+        if c.LOCAL_ACCOUNTS_DISABLED:
+            return True
+        
         if c.SSO_EMAIL_DOMAINS:
             local, domain = normalize_email(self.email, split_address=True)
             return domain in c.SSO_EMAIL_DOMAINS
-        elif c.OIDC_ENABLED:
-            return True
         
     @property
     def sso_claimed(self):

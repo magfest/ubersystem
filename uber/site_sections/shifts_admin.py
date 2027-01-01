@@ -30,6 +30,7 @@ def job_dict(job, shifts=None):
         'is_public': job.is_public,
         'required_roles_ids': job.required_roles_ids,
         'timespan': job.timespan(),
+        'timespan_with_date': job.timespan(show_date=True),
         'department_id': job.department_id,
         'department_name': job.department_name,
         'start_time': job.start_time,

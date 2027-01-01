@@ -1111,9 +1111,9 @@ class Root:
 
         for id in signup_ids:
             signup = session.get(BadgeWaitlistSignup, id)
-            log.error(signup)
             if not signup.attendee and signup.status == c.PENDING:
                 signup.status = c.REMOVED
+                signup.refund_badge = None
                 session.add(signup)
                 signup_count += 1
 
