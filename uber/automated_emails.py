@@ -74,6 +74,7 @@ class AutomatedEmailFixture:
             allow_at_the_con=False,
             allow_post_con=False,
             ignore_gets_emails=False,
+            no_send_delay=False,
             extra_data=None):
 
         assert ident, 'AutomatedEmail ident may not be empty.'
@@ -109,6 +110,10 @@ class AutomatedEmailFixture:
         self.allow_at_the_con = allow_at_the_con
         self.allow_post_con = allow_post_con
         self.ignore_gets_emails = ignore_gets_emails
+
+        # This is a quick fix for this year -- in the future we'll want a dropdown for send delay
+        # Likely want options for 5 minutes, 0 minutes, or "skip queue" (the old instant-send behavior)
+        self.no_send_delay = no_send_delay
         self.extra_data = extra_data or {}
 
         when = when
@@ -158,7 +163,9 @@ if c.ATTRACTIONS_ENABLED:
         'Signed up from waitlist',
         'panels/attractions_waitlist.html', None,
         'signup_from_waitlist',
-        sender=c.ATTRACTIONS_EMAIL)
+        sender=c.ATTRACTIONS_EMAIL,
+        no_send_delay=True,
+    )
 
 
     AutomatedEmailFixture(
@@ -167,6 +174,7 @@ if c.ATTRACTIONS_ENABLED:
         'panels/attractions_welcome.html', None,
         'first_attractions_signup',
         sender=c.ATTRACTIONS_EMAIL,
+        no_send_delay=True,
     )
 
 
@@ -176,6 +184,7 @@ if c.ATTRACTIONS_ENABLED:
         'panels/attractions_notification.html', None,
         'signup_checkin_notice',
         sender=c.ATTRACTIONS_EMAIL,
+        no_send_delay=True,
 )
 
 
@@ -203,6 +212,7 @@ if not c.SAML_SETTINGS and not c.OIDC_ENABLED:
         'accounts/password_reset.txt', None,
         'admin_password_reset',
         sender=c.ADMIN_EMAIL,
+        no_send_delay=True,
     )
 
 
@@ -213,6 +223,7 @@ if c.ATTENDEE_ACCOUNTS_ENABLED:
         'accounts/password_reset.html', None,
         'attendee_password_reset',
         sender=c.ADMIN_EMAIL,
+        no_send_delay=True,
     )
 
     AutomatedEmailFixture(
@@ -221,6 +232,7 @@ if c.ATTENDEE_ACCOUNTS_ENABLED:
         'accounts/attendee_added.html', None,
         'attendee_account_attendee_added',
         sender=c.ADMIN_EMAIL,
+        no_send_delay=True,
     )
 
     if c.OIDC_ENABLED:
@@ -230,6 +242,7 @@ if c.ATTENDEE_ACCOUNTS_ENABLED:
             'accounts/new_sso_account.html', None,
             'sso_account_setup',
             sender=c.ADMIN_EMAIL,
+            no_send_delay=True,
         )
 
     if not c.LOCAL_ACCOUNTS_DISABLED:
@@ -238,7 +251,8 @@ if c.ATTENDEE_ACCOUNTS_ENABLED:
             f'{c.EVENT_NAME_AND_YEAR} Account Setup',
             'accounts/new_account.html', None,
             'local_account_setup',
-            sender=c.ADMIN_EMAIL
+            sender=c.ADMIN_EMAIL,
+            no_send_delay=True,
         )
 
 if c.AUTHORIZENET_LOGIN_ID:
@@ -262,7 +276,8 @@ if not c.ATTENDEE_ACCOUNTS_ENABLED:
         f'{c.EVENT_NAME_AND_YEAR} Registration Confirmation',
         'reg_workflow/prereg_check.txt', None,
         'prereg_check',
-        sender=c.REGDESK_EMAIL
+        sender=c.REGDESK_EMAIL,
+        no_send_delay=True,
     )
 
 
@@ -392,7 +407,8 @@ if c.GUIDEBOOK_UPDATES_EMAIL:
         'Guidebook Updates',
         'guidebook_updates.txt',
         'guidebook_updates',
-        sender=c.REPORTS_EMAIL
+        sender=c.REPORTS_EMAIL,
+        no_send_delay=True,
     )
 
 
@@ -439,7 +455,8 @@ AdminReportEmailFixture(
     f'{c.EVENT_NAME} BADGES SOLD ALERT',
     'badges_sold_alert.txt',
     'badges_sold_alert',
-    sender=c.REPORTS_EMAIL
+    sender=c.REPORTS_EMAIL,
+    no_send_delay=True,
 )
 
 

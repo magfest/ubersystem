@@ -34,6 +34,7 @@ def convert_dealer_badge(session, attendee, admin_note=''):
         params['paid'] = c.NOT_PAID
         params['badge_status'] = c.NEW_STATUS
         attendee.transferable = c.CANNOT_TRANSFER
+        session.add(attendee)
         if receipt:
             ReceiptManager.auto_update_receipt(session, attendee, receipt, params)
 

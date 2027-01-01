@@ -134,6 +134,13 @@ class OIDC(cherrypy.Tool):
                 else:
                     attendee_account.sso_id = sso_id
                     session.delete(attendee_account.password_reset)
+                    if c.ONE_MANAGER_PER_BADGE:
+                        # When attendees grant accounts, we temporarily keep the badge under both accounts
+                        # Now is the time to remove the old account from any claimed badges
+                        for attendee in attendee_account.attendees:
+                            for manager in attendee.managers:
+                                if manager != attendee_account:
+                                    manager.attendees.remove(attendee)
 
                 for attendee in attendee_account.attendees:
                     if attendee.admin_account:
@@ -393,9 +400,19 @@ class OIDC(cherrypy.Tool):
                 try:
                     with Session() as session:
                         attendee_account, admin_account = OIDC.process_account_claim_token(session, account_claim_token, sso_id)
+                        session.expire_all()
                         if attendee_account:
+                            # Sync their created account email with their MAG ID email
+                            email = claims.get('workspace_email', claims.get('email', ''))
+                            attendee_account.email = email
+                            session.add(attendee_account)
+
                             success_message = f"You have successfully claimed \
                                 {'your badges' if len(attendee_account.valid_attendees) > 1 else 'your badge'}!"
+                            if any([attendee.placeholder for attendee in attendee_account.attendees]):
+                                plural = 's' if len(attendee_account.attendees) > 1 else ''
+                                success_message += f" Please ensure you fill out the rest of your info below before picking up your badge{plural}."
+
                             cherrypy.request.redirect_url = f'../preregistration/homepage?message={success_message}'
                 except ValueError as e:
                     return e

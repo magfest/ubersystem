@@ -138,25 +138,21 @@ def assign_account_by_email(session, attendee, account_email, notify=False):
         if leave_old_accounts:
             attendee.managers.clear()
         set_up_new_account(session, attendee, account_email)
-        message = "New account made for {} under email {}.".format(attendee.full_name, account_email)
-        # Read from the badge: the new account is not flushed yet, so a query would not find it
-        new_account = next((manager for manager in attendee.managers if manager in session.new), None)
-        if notify and c.OIDC_ENABLED and new_account and new_account.is_sso_account:
-            OIDC.send_claim_token(session, new_account)
+        message = f"New account made for {attendee.full_name} under email {account_email}."
+        if c.LOCAL_ACCOUNTS_DISABLED:
             message += ' A "Claim Your Badge" email was queued.'
         session.commit()
         return message
     else:
         session.add_attendee_to_account(attendee, account)
         if account not in attendee.managers:
-            # add_attendee_to_account refuses when the badge's admin account uses a different login
-            return "{} was not moved to account {}; the server refused the move. Report this to DevOps.".format(
-                attendee.full_name, account_email)
-        # Old accounts are removed after the move, so a refused move leaves the badge where it was
+            # add_attendee_to_account refuses when the badge's admin account already has an SSO ID
+            return f"There was an issue moving {attendee.full_name} to account {account_email}. Please contact your system administrator."
+
         if leave_old_accounts:
             for old_account in [manager for manager in attendee.managers if manager != account]:
                 attendee.managers.remove(old_account)
-        message = "{} is now being managed by account {}.".format(attendee.full_name, account_email)
+        message = f"{attendee.full_name} is now being managed by account {account_email}."
         if notify:
             EmailService.queue_email(session, 'attendee_account_attendee_added', account, data={'attendee': attendee})
             message += ' A "New Badge Added" email was queued.'

@@ -106,6 +106,28 @@
             </a>
             {% endif %}
         {% endif %}
+        {% if c.ATTENDEES_CAN_GRANT_ACCOUNTS %}
+            {% set disable_move_msg = '' %}
+            {% if attendee.normalized_email == homepage_account.normalized_email %}
+                {% set disable_move_msg = 'This registration has the same email address as your account. Please click View/Edit Registration to change the email address to the account you want this moved to.' %}
+            {% elif attendee.managers|length > 1 %}
+                {% set disable_move_msg = 'This registration is already pending a move to the account ' ~ attendee.normalized_email ~ '. Contact us at ' ~ c.CONTACT_EMAIL|email_only ~ ' if you need to change this.' %}
+            {% endif %}
+            <div>
+                <form method="post" action="grant_account" class="new-account-form">
+                    {{ csrf_token() }}
+                    <input type="hidden" name="id" value="{{ attendee.id }}" />
+                    <input type="hidden" name="new_account_email" value="{{ attendee.email }}" />
+                    {% if disable_move_msg %}
+                    <span class="tooltip-wrapper" tabindex="0" data-bs-toggle="tooltip" data-placement="top" title="{{ disable_move_msg }}">
+                    {% endif %}
+                    <button class="btn btn-sm btn-outline-primary"{% if disable_move_msg %} disabled{% endif %}>
+                        <i class="fa fa-plus"></i>&nbsp; Move to Own Account
+                    </button>
+                    {% if disable_move_msg %}</span>{% endif %}
+                </form>
+            </div>
+        {% endif %}
         {% if attendee.marketplace_application or c.AFTER_MARKETPLACE_REG_START and c.BEFORE_MARKETPLACE_DEADLINE and (attendee.has_badge or attendee.badge_status == c.UNAPPROVED_DEALER_STATUS) %}
             {% if attendee.marketplace_application %}
             <a href="../marketplace/edit?id={{ attendee.marketplace_application.id }}" class="btn btn-sm btn-success">

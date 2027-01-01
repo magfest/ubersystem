@@ -344,12 +344,13 @@ class Email(MagModel, BaseEmailMixin, table=True):
     
     @property
     def new_send_after(self):
-        five_minute_delay = datetime.now(pytz.UTC) + timedelta(seconds=300)
-        if self.automated_email.active_after and self.automated_email.active_after > five_minute_delay:
+        send_after = datetime.now(pytz.UTC) if self.automated_email.no_send_delay else datetime.now(pytz.UTC) + timedelta(seconds=300)
+
+        if self.automated_email.active_after and self.automated_email.active_after > send_after:
             return self.automated_email.active_after
         
-        if not self.send_after or self.send_after < five_minute_delay:
-            return five_minute_delay
+        if not self.send_after or self.send_after < send_after:
+            return send_after
 
 
 def _reconcile_fixtures_on_start():
