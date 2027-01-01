@@ -120,7 +120,7 @@
     </div>
     {% endfor %}
 {% endif %}
-{% if c.BADGE_WAITLIST_ENABLED and c.AFTER_BADGE_WAITLIST_START and c.BEFORE_BADGE_WAITLIST_CLOSED %}
+{% if c.BADGE_WAITLIST_ENABLED and c.AFTER_BADGE_WAITLIST_START and (c.BEFORE_BADGE_WAITLIST_END or c.BEFORE_BADGE_WAITLIST_CLOSED and account.offered_waitlist_signups) %}
 <h2 class="text-center fst-italic mt-3{% if c.THEMED_BG_DARK %} text-white{% endif %}">{{ c.EVENT_NAME_AND_YEAR }} Badge Waitlist</h2>
 <div class="card card-body pb-0 mb-3">
     {% if c.BEFORE_BADGE_WAITLIST_END %}
