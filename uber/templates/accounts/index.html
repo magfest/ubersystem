@@ -83,7 +83,7 @@ table form {
         </div>
       </div>
       <div class="row">
-        {% if c.AT_OR_POST_CON %}
+        {% if c.AT_OR_POST_CON and not c.OIDC_ENABLED and not c.SAML_SETTINGS %}
         <div class="col-6 col-sm-3">
           <label for="password" class="visually-hidden">Password</label>
             <input type="password" class="form-control" id="password" name="password" placeholder="Password">
@@ -112,7 +112,7 @@ table form {
           <th>Name</th>
           <th>Email</th>
           <th data-hide="phone">Access Groups</th>
-          <th></th>
+          {% if not c.OIDC_ENABLED and not c.SAML_SETTINGS %}<th></th>{% endif %}
           <th></th>
         </tr>
       </thead>
@@ -142,9 +142,11 @@ table form {
             <div class="form-text">{% if account.sso_id %}SSO ID: {{ account.sso_id }}{% else %}No SSO Account{% endif %}</div>
             {% endif %}
           </td>
+          {% if not c.OIDC_ENABLED and not c.SAML_SETTINGS %}
           <td>
             <a href="update_password_of_other?id={{account.id}}">Change Password</a>
           </td>
+          {% endif %}
           <td class="text-nowrap">
             <button type="submit" class="btn btn-sm btn-primary update-button">
               <i class="fa fa-check"></i>

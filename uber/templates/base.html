@@ -486,7 +486,9 @@
                               {% endif %}
                               <li><hr class="dropdown-divider"></li>
                             {% endif %}
+                            {% if not c.OIDC_ENABLED and not c.SAML_SETTINGS %}
                             <li><a class="dropdown-item" href="../accounts/change_password">Change Password</a></li>
+                            {% endif %}
                             <li><a class="dropdown-item" href="../accounts/logout">Logout</a></li>
                         </ul>
                     </li>

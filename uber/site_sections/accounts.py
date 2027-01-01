@@ -348,6 +348,9 @@ class Root:
             csrf_token=None,
             confirm_password=None):
 
+        if c.OIDC_ENABLED or c.SAML_SETTINGS:
+            raise HTTPRedirect('index?message={}', 'Admin accounts do not have passwords.')
+
         if updater_password is not None:
             new_password = new_password.strip()
             updater_account = session.admin_account(cherrypy.session.get('account_id', getattr(cherrypy.request, 'admin_account', None)))
@@ -380,6 +383,9 @@ class Root:
 
         if not cherrypy.session.get('account_id', getattr(cherrypy.request, 'admin_account', None)):
             raise HTTPRedirect('login?message={}', 'You are not logged in', save_location=True)
+
+        if c.OIDC_ENABLED or c.SAML_SETTINGS:
+            raise HTTPRedirect('index?message={}', 'Admin accounts do not have passwords.')
 
         if old_password is not None:
             new_password = new_password.strip()
