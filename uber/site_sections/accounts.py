@@ -88,7 +88,7 @@ class Root:
             attendee = session.attendee(account.attendee_id)  # dumb temporary hack, will fix later with tests
             account.attendee = attendee
             session.add(account)
-            if account.is_new and not c.AT_OR_POST_CON:
+            if account.is_new and (not c.AT_OR_POST_CON or c.SAML_SETTINGS or c.OIDC_ENABLED):
                 message = 'Account created.'
                 session.commit()
                 if c.LOCAL_ACCOUNTS_DISABLED and not attendee.managers:
@@ -450,7 +450,7 @@ class Root:
                         account.hashed = create_new_hash(password)
                     account.attendee = attendee
                     session.add(account)
-                    if account.is_new and not c.AT_OR_POST_CON:
+                    if account.is_new and (not c.AT_OR_POST_CON or c.SAML_SETTINGS or c.OIDC_ENABLED):
                         session.commit()
                         if c.LOCAL_ACCOUNTS_DISABLED and not attendee.managers:
                             new_account = session.create_attendee_account(attendee.email)
